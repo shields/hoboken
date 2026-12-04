@@ -92,7 +92,7 @@ Do not set `DEBUG` to a pattern that matches `mqttjs:client` or
 
 Brokers that restrict topics per user must grant Hoboken these topics:
 
-- Zigbee2MQTT devices: read `<topic>`; write `<topic>/set` and `<topic>/get`.
+- Zigbee2MQTT devices and groups: read `<topic>` and `<topic>/availability`; write `<topic>/set` and `<topic>/get`.
 - WLED devices: read `<topic>/g` and `<topic>/c`; write `<topic>/api`.
 - Rockville vacuums: read `<prefix>/bridge/availability`, `<prefix>/<device>/availability`,
   and `<prefix>/<device>/state`. Write `<prefix>/<device>/command/set` with the
@@ -112,6 +112,41 @@ a device that never reports state. It also drops a QoS 0 publish that the user
 cannot write without telling the sender, so a missing write permission shows up
 as a Zigbee2MQTT, WLED, or Rockville command that HomeKit reports as done while
 nothing happens.
+
+## Zigbee2MQTT availability
+
+Zigbee2MQTT publishes `<topic>/availability` for each device and group, retained,
+as `{"state":"online"}` or `{"state":"offline"}` when its `availability` setting
+is on. A device is offline when it has not been heard from within its timeout. A
+group is online while any member that Zigbee2MQTT has reported online is, so a
+group with one reachable bulb stays online. Hoboken also accepts the plain words
+`online` and `offline` of the legacy form. The broker delivers the retained
+message when Hoboken subscribes, so a restart or reconnect learns the current
+state at once.
+
+While a device is offline, Hoboken fails a read or write with
+`SERVICE_COMMUNICATION_FAILURE`, which the Home app shows as "No Response", and
+updates every state characteristic of its accessory with that error. A write,
+including a scene recall and a temperature from Adaptive Lighting, publishes
+nothing. Unconfirmed writes, their 2000 ms deadlines, a brightness held for a
+settle, and the state retries are dropped when the device goes offline, so
+nothing later reverts HomeKit's values. A state report that arrives meanwhile is
+cached but not shown. When the device comes back, or its availability is
+cleared, the bridge shows the cached state, and, for an online message, asks for
+a fresh one on `<topic>/get`.
+
+Hoboken forgets every availability when the connection closes, because a broker
+that lost its retained messages would otherwise leave a device offline for good,
+and learns them again from the retained messages after it subscribes. A message
+that is not one of the forms above is logged as
+`Invalid availability message for "<name>" on <topic>/availability; ignored`
+without its text, counted in `hoboken_mqtt_errors_total`, and ignored, so the
+device keeps its earlier availability and garbage never makes it online. An
+empty message, which Zigbee2MQTT retains to remove the topic when it renames a
+device, clears the availability.
+
+The status page shows the raw availability under each device that has received
+one, and `hoboken_devices_state_unknown` counts an offline device.
 
 ## Refused connections and subscriptions
 

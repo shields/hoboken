@@ -138,6 +138,7 @@ export interface DeviceStatus {
   scenes?: { name: string; id: number }[];
   light?: WledLight;
   state: Record<string, unknown> | null;
+  availability?: string;
 }
 
 export interface HeatedBeddingZoneStatus {
@@ -685,6 +686,11 @@ function renderStatusContent(data: StatusData): string {
         : '<span class="na">Empty state</span>';
     }
 
+    const availabilityHtml =
+      device.availability === undefined
+        ? ""
+        : `<div class="label">Availability <span class="topic">${escapeHtml(device.topic)}/availability</span></div>${escapeHtml(device.availability)}`;
+
     devicesHtml += `
       <div class="device">
         <h2>${escapeHtml(device.name)} <span class="type-badge">${escapeHtml(device.type)}</span></h2>
@@ -692,6 +698,7 @@ function renderStatusContent(data: StatusData): string {
         ${homeKitHtml}
         <div class="label">MQTT state <span class="topic">${escapeHtml(device.topic)}</span></div>
         ${mqttStateHtml}
+        ${availabilityHtml}
       </div>`;
   }
 

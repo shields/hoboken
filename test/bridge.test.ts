@@ -979,7 +979,12 @@ describe("startBridge", () => {
       legacy.connected = true;
       legacy.emit("connect");
       expect(legacy.subscriptions).toEqual([
-        ["zigbee2mqtt/living_room", "zigbee2mqtt/bedroom"],
+        [
+          "zigbee2mqtt/living_room",
+          "zigbee2mqtt/bedroom",
+          "zigbee2mqtt/living_room/availability",
+          "zigbee2mqtt/bedroom/availability",
+        ],
       ]);
       expect(bridge.bridgedAccessories).toHaveLength(7);
       readyHeatedBedding(heatedBedding);
@@ -1186,6 +1191,8 @@ describe("startBridge", () => {
     expect(mockClient.subscriptions[0]).toEqual([
       "zigbee2mqtt/living_room",
       "zigbee2mqtt/bedroom",
+      "zigbee2mqtt/living_room/availability",
+      "zigbee2mqtt/bedroom/availability",
     ]);
     await shutdown();
   });
@@ -3379,6 +3386,8 @@ describe("startBridge subscription results", () => {
   const granted: ISubscriptionGrant[] = [
     { topic: LIVING_ROOM, qos: 0 },
     { topic: BEDROOM, qos: 0 },
+    { topic: `${LIVING_ROOM}/availability`, qos: 0 },
+    { topic: `${BEDROOM}/availability`, qos: 0 },
   ];
   let output: ReturnType<typeof captureConsole>;
 
@@ -3433,7 +3442,7 @@ describe("startBridge subscription results", () => {
   test("a granted subscription logs nothing and counts nothing", async () => {
     const { metricsPort, shutdown } = await connected();
     try {
-      complete(null, granted, suback(0, 0));
+      complete(null, granted, suback(0, 0, 0, 0));
       expect(failures()).toEqual([]);
       expect(await errorCount(metricsPort)).toBe(0);
     } finally {
@@ -3444,7 +3453,7 @@ describe("startBridge subscription results", () => {
   test("a partly denied subscription names only the denied topic", async () => {
     const { metricsPort, shutdown } = await connected();
     try {
-      complete(refused(0, 128), granted, suback(0, 128));
+      complete(refused(0, 128, 0, 0), granted, suback(0, 128, 0, 0));
       expect(failures()).toHaveLength(1);
       expect(failures()[0]).toContain(
         "refused for zigbee2mqtt/bedroom: Subscribe error: Unspecified error",
@@ -3459,10 +3468,14 @@ describe("startBridge subscription results", () => {
   test("a fully denied subscription names every topic and counts once", async () => {
     const { metricsPort, shutdown } = await connected();
     try {
-      complete(refused(128, 128), granted, suback(128, 128));
+      complete(
+        refused(128, 128, 128, 128),
+        granted,
+        suback(128, 128, 128, 128),
+      );
       expect(failures()).toHaveLength(1);
       expect(failures()[0]).toContain(
-        "refused for zigbee2mqtt/living_room, zigbee2mqtt/bedroom",
+        "refused for zigbee2mqtt/living_room, zigbee2mqtt/bedroom, zigbee2mqtt/living_room/availability, zigbee2mqtt/bedroom/availability",
       );
       expect(await errorCount(metricsPort)).toBe(1);
     } finally {
@@ -3476,7 +3489,7 @@ describe("startBridge subscription results", () => {
       complete(new Error("Connection closed"));
       expect(failures()).toHaveLength(1);
       expect(failures()[0]).toContain(
-        "failed for zigbee2mqtt/living_room, zigbee2mqtt/bedroom: Connection closed",
+        "failed for zigbee2mqtt/living_room, zigbee2mqtt/bedroom, zigbee2mqtt/living_room/availability, zigbee2mqtt/bedroom/availability: Connection closed",
       );
       expect(await errorCount(metricsPort)).toBe(1);
     } finally {
@@ -3490,7 +3503,7 @@ describe("startBridge subscription results", () => {
       complete(refused(128), granted, suback(128));
       expect(failures()).toHaveLength(1);
       expect(failures()[0]).toContain(
-        "failed for zigbee2mqtt/living_room, zigbee2mqtt/bedroom",
+        "failed for zigbee2mqtt/living_room, zigbee2mqtt/bedroom, zigbee2mqtt/living_room/availability, zigbee2mqtt/bedroom/availability",
       );
       expect(await errorCount(metricsPort)).toBe(1);
     } finally {
@@ -3502,7 +3515,11 @@ describe("startBridge subscription results", () => {
     const { shutdown } = await connected();
     const end = jest.spyOn(mockClient, "end");
     try {
-      complete(refused(128, 128), granted, suback(128, 128));
+      complete(
+        refused(128, 128, 128, 128),
+        granted,
+        suback(128, 128, 128, 128),
+      );
       expect(end).not.toHaveBeenCalled();
       expect(mockClient.connected).toBe(true);
     } finally {
@@ -3513,10 +3530,10 @@ describe("startBridge subscription results", () => {
   test("every connection reports the result of its own subscription", async () => {
     const { metricsPort, shutdown } = await connected();
     try {
-      complete(null, granted, suback(0, 0));
+      complete(null, granted, suback(0, 0, 0, 0));
       emitConnect();
       expect(mockClient.subscribeCompletions).toHaveLength(2);
-      complete(refused(0, 128), granted, suback(0, 128));
+      complete(refused(0, 128, 0, 0), granted, suback(0, 128, 0, 0));
       expect(failures()).toHaveLength(1);
       expect(await errorCount(metricsPort)).toBe(1);
     } finally {
@@ -5857,6 +5874,62 @@ describe("Adaptive Lighting", () => {
     await shutdown();
   });
 
+  const availabilityOf = (state: "online" | "offline") => {
+    mockClient.emit(
+      "message",
+      `${TOPIC}/availability`,
+      Buffer.from(JSON.stringify({ state })),
+    );
+  };
+
+  test("a light that turned on while offline is sent the remembered temperature once it is back", async () => {
+    jest.useFakeTimers();
+    const { report, sent, start, shutdown } = await startLamp();
+    report({ ...OFF, color_temp: 300 });
+    await start();
+    await flush();
+    availabilityOf("offline");
+    report({ ...ON, color_temp: 300 });
+    expect(sent()).toEqual([]);
+    availabilityOf("online");
+    expect(sent()).toEqual([{ color_temp: 350 }]);
+    await shutdown();
+  });
+
+  test("a light that was on all along is sent nothing when it comes back", async () => {
+    jest.useFakeTimers();
+    const { report, sent, start, shutdown } = await startLamp();
+    report({ ...ON, color_temp: 350 });
+    await start(FLAT);
+    await flush();
+    report({ ...ON, color_temp: 350 });
+    availabilityOf("offline");
+    availabilityOf("online");
+    expect(sent()).toEqual([]);
+    await shutdown();
+  });
+
+  test("a tick of Adaptive Lighting while the light is offline does not count as a request", async () => {
+    jest.useFakeTimers();
+    const { report, sent, start, shutdown } = await startLamp();
+    report(ON);
+    await start(FLAT);
+    await flush();
+    expect(sent()).toEqual([fade(350)]);
+    report({ ...ON, color_temp: 370 });
+    availabilityOf("offline");
+    for (let minute = 0; minute < 3; minute++) {
+      jest.advanceTimersByTime(60000);
+      await flush();
+    }
+    expect(sent()).toEqual([fade(350)]);
+    availabilityOf("online");
+    jest.advanceTimersByTime(60000);
+    await flush();
+    expect(sent()).toEqual([fade(350), fade(350)]);
+    await shutdown();
+  });
+
   test("a bulb that clamps the remembered temperature that a report from outside brings is sent it once more and then left alone", async () => {
     jest.useFakeTimers();
     const { report, sent, start, shutdown } = await startLamp();
@@ -7456,6 +7529,637 @@ describe("Adaptive Lighting", () => {
       await new Promise((resolve) => setImmediate(resolve));
       jest.advanceTimersByTime(2000);
       expect(logged("No report confirmed")).toEqual([]);
+      await shutdown();
+    });
+  });
+});
+
+describe("Zigbee2MQTT availability", () => {
+  const LIVING_ROOM = "zigbee2mqtt/living_room";
+  const NO_RESPONSE = HAPStatus.SERVICE_COMMUNICATION_FAILURE;
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  function lightConfig(): Config {
+    return {
+      ...testConfig(),
+      devices: [
+        {
+          name: "Lamp",
+          type: "z2m",
+          topic: LIVING_ROOM,
+          capabilities: ["on_off", "brightness", "color_temp", "color_hs"],
+          scenes: [{ name: "Movie Mode", id: 1 }],
+        },
+      ],
+    };
+  }
+
+  async function start(config: Config = lightConfig()) {
+    const started = await startBridge(config, VERSION);
+    mockClient.connected = true;
+    mockClient.emit("connect");
+    const accessory = started.bridge.bridgedAccessories[0]!;
+    const service = accessory.getService(Service.Lightbulb)!;
+    const on = service.getCharacteristic(Characteristic.On);
+    const brightness = service.getCharacteristic(Characteristic.Brightness);
+    const hue = service.getCharacteristic(Characteristic.Hue);
+    const send = (topic: string, payload: string | Record<string, unknown>) => {
+      mockClient.emit(
+        "message",
+        topic,
+        Buffer.from(
+          typeof payload === "string" ? payload : JSON.stringify(payload),
+        ),
+      );
+    };
+    return {
+      ...started,
+      accessory,
+      service,
+      on,
+      brightness,
+      hue,
+      report: (state: Record<string, unknown>) => {
+        send(LIVING_ROOM, state);
+      },
+      availability: (payload: string | Record<string, unknown>) => {
+        send(`${LIVING_ROOM}/availability`, payload);
+      },
+      sets: () => mockClient.published.filter((p) => p.topic.endsWith("/set")),
+      gets: () => mockClient.published.filter((p) => p.topic.endsWith("/get")),
+    };
+  }
+
+  const OFFLINE = { state: "offline" };
+  const ONLINE = { state: "online" };
+
+  async function rejection(promise: Promise<unknown>): Promise<unknown> {
+    try {
+      await promise;
+      return "resolved";
+    } catch (error: unknown) {
+      return error;
+    }
+  }
+
+  test("a device reported offline fails reads and shows No Response", async () => {
+    const { service, on, brightness, report, availability, shutdown } =
+      await start();
+    report({ state: "ON", brightness: 254 });
+    expect(await on.handleGetRequest()).toBe(true);
+    availability(OFFLINE);
+    expect(
+      [
+        Characteristic.On,
+        Characteristic.Brightness,
+        Characteristic.Hue,
+        Characteristic.Saturation,
+        Characteristic.ColorTemperature,
+      ].map((type) => service.getCharacteristic(type).statusCode),
+    ).toEqual(Array.from({ length: 5 }, () => NO_RESPONSE));
+    expect(on.statusCode).toBe(NO_RESPONSE);
+    expect(brightness.statusCode).toBe(NO_RESPONSE);
+    expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
+    expect(await rejection(brightness.handleGetRequest())).toBe(NO_RESPONSE);
+    await shutdown();
+  });
+
+  test("a device reported offline fails writes and publishes nothing", async () => {
+    const { on, report, availability, sets, shutdown } = await start();
+    report({ state: "OFF" });
+    availability(OFFLINE);
+    expect(await rejection(on.handleSetRequest(true))).toBe(NO_RESPONSE);
+    await flush();
+    expect(sets()).toEqual([]);
+    await shutdown();
+  });
+
+  test("a scene recall for a device reported offline fails and publishes nothing", async () => {
+    const { bridge, availability, sets, shutdown } = await start();
+    availability(OFFLINE);
+    const scene = bridge.bridgedAccessories[1]!.getService(
+      Service.Switch,
+    )!.getCharacteristic(Characteristic.On);
+    expect(await rejection(scene.handleSetRequest(true))).toBe(NO_RESPONSE);
+    expect(sets()).toEqual([]);
+    await shutdown();
+  });
+
+  test("a device that comes back is served again with its cached state pushed", async () => {
+    const { on, brightness, report, availability, gets, shutdown } =
+      await start();
+    report({ state: "ON", brightness: 254 });
+    on.updateValue(false);
+    availability(OFFLINE);
+    availability(ONLINE);
+    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(brightness.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(on.value).toBe(true);
+    expect(brightness.value).toBe(100);
+    expect(await on.handleGetRequest()).toBe(true);
+    expect(gets().map((p) => p.topic)).toEqual([`${LIVING_ROOM}/get`]);
+    await shutdown();
+  });
+
+  test("a device that comes back is written again", async () => {
+    const { on, report, availability, sets, shutdown } = await start();
+    report({ state: "OFF" });
+    availability(OFFLINE);
+    availability(ONLINE);
+    on.setValue(true);
+    await flush();
+    expect(sets().map((p) => p.message)).toEqual(['{"state":"ON"}']);
+    await shutdown();
+  });
+
+  test("a first online message changes nothing and requests no state", async () => {
+    const { on, report, availability, gets, shutdown } = await start();
+    report({ state: "ON" });
+    const before = gets().length;
+    availability(ONLINE);
+    availability(ONLINE);
+    expect(gets()).toHaveLength(before);
+    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(await on.handleGetRequest()).toBe(true);
+    await shutdown();
+  });
+
+  test("a device with no state that comes back is asked for it until it answers", async () => {
+    const origRandom = Math.random;
+    Math.random = () => 0.5;
+    jest.useFakeTimers();
+    try {
+      const { availability, report, gets, shutdown } = await start();
+      availability(OFFLINE);
+      jest.advanceTimersByTime(60000);
+      expect(gets()).toEqual([]);
+      availability(ONLINE);
+      jest.advanceTimersByTime(300);
+      expect(gets()).toHaveLength(1);
+      jest.advanceTimersByTime(2300);
+      expect(gets()).toHaveLength(2);
+      report({ state: "ON" });
+      jest.advanceTimersByTime(60000);
+      expect(gets()).toHaveLength(2);
+      await shutdown();
+    } finally {
+      Math.random = origRandom;
+    }
+  });
+
+  test("going offline cancels the retries for a device with no state", async () => {
+    const origRandom = Math.random;
+    Math.random = () => 0.5;
+    jest.useFakeTimers();
+    try {
+      const { availability, gets, shutdown } = await start();
+      jest.advanceTimersByTime(300);
+      const asked = gets().length;
+      availability(OFFLINE);
+      jest.advanceTimersByTime(60000);
+      expect(gets()).toHaveLength(asked);
+      await shutdown();
+    } finally {
+      Math.random = origRandom;
+    }
+  });
+
+  test("a report that arrives while the device is offline is kept but not shown", async () => {
+    const { on, report, availability, shutdown } = await start();
+    report({ state: "OFF" });
+    availability(OFFLINE);
+    report({ state: "ON" });
+    expect(on.value).toBe(false);
+    expect(on.statusCode).toBe(NO_RESPONSE);
+    availability(ONLINE);
+    expect(on.value).toBe(true);
+    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    await shutdown();
+  });
+
+  test("a device with no state that is reported offline and then online shows no value", async () => {
+    const { on, availability, shutdown } = await start();
+    availability(OFFLINE);
+    availability(ONLINE);
+    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
+    await shutdown();
+  });
+
+  test("a characteristic that the cached state lacks recovers too", async () => {
+    const { hue, report, availability, shutdown } = await start();
+    report({ state: "ON", color_mode: "color_temp", color_temp: 300 });
+    availability(OFFLINE);
+    expect(hue.statusCode).toBe(NO_RESPONSE);
+    availability(ONLINE);
+    expect(hue.statusCode).toBe(HAPStatus.SUCCESS);
+    await shutdown();
+  });
+
+  test("a write that no report confirmed is dropped when the device goes offline", async () => {
+    jest.useFakeTimers();
+    const output = captureConsole();
+    try {
+      const { on, report, availability, shutdown } = await start();
+      report({ state: "OFF" });
+      on.setValue(true);
+      await flush();
+      expect(jest.getTimerCount()).toBeGreaterThan(0);
+      availability(OFFLINE);
+      jest.advanceTimersByTime(5000);
+      expect(
+        output.lines().filter((line) => line.includes("No report confirmed")),
+      ).toEqual([]);
+      expect(on.statusCode).toBe(NO_RESPONSE);
+      availability(ONLINE);
+      expect(on.value).toBe(false);
+      await shutdown();
+    } finally {
+      output.restore();
+    }
+  });
+
+  test("a brightness being held is dropped when the device goes offline", async () => {
+    jest.useFakeTimers();
+    try {
+      const { brightness, report, availability, shutdown } = await start();
+      report({ state: "ON", brightness: 254 });
+      report({ state: "ON", brightness: 127 });
+      expect(brightness.value).toBe(100);
+      availability(OFFLINE);
+      jest.advanceTimersByTime(60000);
+      expect(brightness.statusCode).toBe(NO_RESPONSE);
+      availability(ONLINE);
+      expect(brightness.value).toBe(50);
+      await shutdown();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("availability in the plain legacy form is understood", async () => {
+    const { on, report, availability, shutdown } = await start();
+    report({ state: "ON" });
+    availability("offline");
+    expect(on.statusCode).toBe(NO_RESPONSE);
+    availability("online");
+    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    await shutdown();
+  });
+
+  test("an empty availability message clears it, as with no message", async () => {
+    const { on, report, availability, gets, shutdown } = await start();
+    report({ state: "ON" });
+    const before = gets().length;
+    availability(OFFLINE);
+    availability("");
+    expect(gets()).toHaveLength(before);
+    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(await on.handleGetRequest()).toBe(true);
+    const asked = gets().length;
+    availability("");
+    expect(gets()).toHaveLength(asked);
+    await shutdown();
+  });
+
+  test("a device that was cleared while online stays served", async () => {
+    const { on, report, availability, shutdown } = await start();
+    report({ state: "ON" });
+    availability(ONLINE);
+    availability("");
+    expect(await on.handleGetRequest()).toBe(true);
+    await shutdown();
+  });
+
+  describe("an unrecognised availability message", () => {
+    const SECRET_TEXT = "hunter2-do-not-log";
+    for (const payload of [
+      SECRET_TEXT,
+      '{"state":"unknown"}',
+      '{"state":"ONLINE"}',
+      '{"status":"online"}',
+      '{"state":true}',
+      "{",
+      "null",
+      "[]",
+      "5",
+      '"online"',
+    ]) {
+      test(`${payload} is logged without its text and changes nothing`, async () => {
+        const output = captureConsole();
+        try {
+          const { on, report, availability, shutdown } = await start();
+          report({ state: "ON" });
+          availability(payload);
+          expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+          expect(await on.handleGetRequest()).toBe(true);
+          availability(OFFLINE);
+          availability(payload);
+          expect(on.statusCode).toBe(NO_RESPONSE);
+          expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
+          const lines = output
+            .lines()
+            .filter((line) => line.includes("Invalid availability"));
+          expect(lines).toHaveLength(2);
+          expect(lines[0]).toEndWith(
+            `Invalid availability message for "Lamp" on ${LIVING_ROOM}/availability; ignored`,
+          );
+          expect(output.lines().join("\n")).not.toContain(SECRET_TEXT);
+          await shutdown();
+        } finally {
+          output.restore();
+        }
+      });
+    }
+
+    test("is counted as an MQTT error", async () => {
+      const { metricsPort, availability, shutdown } = await start({
+        ...lightConfig(),
+        metrics: { port: 0 },
+      });
+      const output = captureConsole();
+      try {
+        availability("garbage");
+        availability(ONLINE);
+        const body = await (
+          await fetch(`http://127.0.0.1:${String(metricsPort)}/metrics`)
+        ).text();
+        expect(body).toContain("hoboken_mqtt_errors_total 1");
+      } finally {
+        output.restore();
+        await shutdown();
+      }
+    });
+  });
+
+  test("a reconnect forgets the availability until the broker delivers it again", async () => {
+    const { on, report, availability, shutdown } = await start();
+    report({ state: "ON" });
+    availability(OFFLINE);
+    expect(on.statusCode).toBe(NO_RESPONSE);
+    mockClient.lose();
+    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    mockClient.connected = true;
+    mockClient.emit("connect");
+    expect(mockClient.subscriptions.at(-1)).toContain(
+      `${LIVING_ROOM}/availability`,
+    );
+    availability(OFFLINE);
+    expect(on.statusCode).toBe(NO_RESPONSE);
+    await shutdown();
+  });
+
+  test("a loss of the connection leaves a device that was never offline alone", async () => {
+    const { on, report, shutdown } = await start();
+    report({ state: "ON" });
+    mockClient.lose();
+    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(on.value).toBe(true);
+    await shutdown();
+  });
+
+  test("a fan reported offline shows No Response on every characteristic", async () => {
+    const { bridge, shutdown } = await startBridge(
+      {
+        ...fanConfig(),
+        devices: [
+          {
+            name: "Ceiling Fan",
+            type: "z2m",
+            topic: "zigbee2mqtt/ceiling_fan",
+            capabilities: ["fan", "fan_speed"],
+          },
+        ],
+      },
+      VERSION,
+    );
+    mockClient.connected = true;
+    mockClient.emit("connect");
+    const fan = bridge.bridgedAccessories[0]!.getService(Service.Fanv2)!;
+    const characteristics = [
+      Characteristic.Active,
+      Characteristic.RotationSpeed,
+      Characteristic.TargetFanState,
+    ].map((type) => fan.getCharacteristic(type));
+    mockClient.emit(
+      "message",
+      "zigbee2mqtt/ceiling_fan",
+      Buffer.from(JSON.stringify({ fan_state: "ON", fan_mode: "medium" })),
+    );
+    mockClient.emit(
+      "message",
+      "zigbee2mqtt/ceiling_fan/availability",
+      Buffer.from('{"state":"offline"}'),
+    );
+    expect(characteristics.map((c) => c.statusCode)).toEqual([
+      NO_RESPONSE,
+      NO_RESPONSE,
+      NO_RESPONSE,
+    ]);
+    expect(await rejection(characteristics[0]!.handleSetRequest(1))).toBe(
+      NO_RESPONSE,
+    );
+    expect(
+      mockClient.published.filter((p) => p.topic.endsWith("/set")),
+    ).toEqual([]);
+    mockClient.emit(
+      "message",
+      "zigbee2mqtt/ceiling_fan/availability",
+      Buffer.from('{"state":"online"}'),
+    );
+    expect(characteristics.map((c) => c.statusCode)).toEqual([
+      HAPStatus.SUCCESS,
+      HAPStatus.SUCCESS,
+      HAPStatus.SUCCESS,
+    ]);
+    expect(characteristics[0]!.value).toBe(1);
+    await shutdown();
+  });
+
+  test("a device without color has no color characteristics to fail", async () => {
+    const { bridge, shutdown } = await startBridge(testConfig(), VERSION);
+    mockClient.connected = true;
+    mockClient.emit("connect");
+    mockClient.emit(
+      "message",
+      "zigbee2mqtt/bedroom/availability",
+      Buffer.from('{"state":"offline"}'),
+    );
+    const service = bridge.bridgedAccessories[2]!.getService(
+      Service.Lightbulb,
+    )!;
+    expect(service.getCharacteristic(Characteristic.On).statusCode).toBe(
+      NO_RESPONSE,
+    );
+    expect(service.testCharacteristic(Characteristic.Brightness)).toBe(false);
+    await shutdown();
+  });
+
+  test("a device's availability does not affect another device", async () => {
+    const { bridge, shutdown } = await startBridge(testConfig(), VERSION);
+    mockClient.connected = true;
+    mockClient.emit("connect");
+    mockClient.emit(
+      "message",
+      "zigbee2mqtt/bedroom",
+      Buffer.from('{"state":"ON"}'),
+    );
+    mockClient.emit(
+      "message",
+      `${LIVING_ROOM}/availability`,
+      Buffer.from('{"state":"offline"}'),
+    );
+    const bedroom = bridge.bridgedAccessories[2]!.getService(
+      Service.Lightbulb,
+    )!.getCharacteristic(Characteristic.On);
+    expect(bedroom.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(await bedroom.handleGetRequest()).toBe(true);
+    await shutdown();
+  });
+
+  test("offline is logged once, and back once", async () => {
+    const output = captureConsole();
+    try {
+      const { availability, shutdown } = await start();
+      availability(OFFLINE);
+      availability(OFFLINE);
+      availability(ONLINE);
+      availability(ONLINE);
+      const lines = output
+        .lines()
+        .filter((line) => line.includes("Zigbee2MQTT"));
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toEndWith(
+        '"Lamp" is offline in Zigbee2MQTT; HomeKit shows No Response',
+      );
+      expect(lines[1]).toEndWith('"Lamp" is back in Zigbee2MQTT');
+      await shutdown();
+    } finally {
+      output.restore();
+    }
+  });
+
+  describe("with Adaptive Lighting", () => {
+    test("an offline light is sent no temperature, and none is sent for it once it is back", async () => {
+      const { accessory, report, availability, sets, shutdown } = await start();
+      const controller = adaptiveLightingController(accessory)!;
+      report({
+        state: "ON",
+        brightness: 254,
+        color_mode: "color_temp",
+        color_temp: 300,
+      });
+      availability(OFFLINE);
+      await hubStartsAdaptiveLighting(accessory);
+      await flush();
+      expect(sets()).toEqual([]);
+      expect(controller.isAdaptiveLightingActive()).toBe(true);
+      report({ state: "OFF", color_mode: "color_temp", color_temp: 300 });
+      report({ state: "ON", color_mode: "color_temp", color_temp: 300 });
+      expect(sets()).toEqual([]);
+      controller.disableAdaptiveLighting();
+      await shutdown();
+    });
+
+    test("an off light is sent no temperature while offline", async () => {
+      const { accessory, report, availability, sets, shutdown } = await start();
+      const controller = adaptiveLightingController(accessory)!;
+      report({
+        state: "OFF",
+        brightness: 254,
+        color_mode: "color_temp",
+        color_temp: 300,
+      });
+      availability(OFFLINE);
+      await hubStartsAdaptiveLighting(accessory);
+      await flush();
+      expect(sets()).toEqual([]);
+      controller.disableAdaptiveLighting();
+      await shutdown();
+    });
+
+    test("a light that comes back with its cached state keeps Adaptive Lighting on", async () => {
+      const { accessory, report, availability, shutdown } = await start();
+      const controller = adaptiveLightingController(accessory)!;
+      report({
+        state: "ON",
+        brightness: 254,
+        color_mode: "color_temp",
+        color_temp: 300,
+      });
+      await hubStartsAdaptiveLighting(accessory);
+      await flush();
+      availability(OFFLINE);
+      availability(ONLINE);
+      expect(controller.isAdaptiveLightingActive()).toBe(true);
+      controller.disableAdaptiveLighting();
+      await shutdown();
+    });
+  });
+
+  describe("on the status page and in metrics", () => {
+    test("the status data carries the raw availability only once received", async () => {
+      const { availability, shutdown } = await start();
+      const config = lightConfig();
+      const status = (received: ReadonlyMap<string, "online" | "offline">) =>
+        buildStatusData(
+          config,
+          new Map(),
+          { url: "mqtt://localhost:1883", connected: true },
+          [],
+          VERSION,
+          undefined,
+          undefined,
+          new Map(),
+          received,
+        ).devices[0];
+      expect(status(new Map())).not.toHaveProperty("availability");
+      expect(status(new Map([[LIVING_ROOM, "offline"]]))).toHaveProperty(
+        "availability",
+        "offline",
+      );
+      availability(OFFLINE);
+      await shutdown();
+    });
+
+    test("an offline device counts as unknown, and a received message is counted", async () => {
+      const { metricsPort, report, availability, shutdown } = await start({
+        ...lightConfig(),
+        metrics: { port: 0 },
+      });
+      const fetchMetrics = async () =>
+        (await fetch(`http://127.0.0.1:${String(metricsPort)}/metrics`)).text();
+      report({ state: "ON" });
+      expect(await fetchMetrics()).toContain("hoboken_devices_state_unknown 0");
+      availability(OFFLINE);
+      const body = await fetchMetrics();
+      expect(body).toContain("hoboken_devices_state_unknown 1");
+      expect(body).toContain(
+        `hoboken_mqtt_messages_received_total{device="${LIVING_ROOM}"} 2`,
+      );
+      availability(ONLINE);
+      expect(await fetchMetrics()).toContain("hoboken_devices_state_unknown 0");
+      await shutdown();
+    });
+
+    test("the status page shows the raw availability under the topic", async () => {
+      const { metricsPort, availability, shutdown } = await start({
+        ...lightConfig(),
+        metrics: { port: 0 },
+      });
+      const page = async () =>
+        (await fetch(`http://127.0.0.1:${String(metricsPort)}/`)).text();
+      expect(await page()).not.toContain("Availability");
+      availability(OFFLINE);
+      const html = await page();
+      expect(html).toContain(
+        `Availability <span class="topic">${LIVING_ROOM}/availability</span></div>offline`,
+      );
+      availability("");
+      expect(await page()).not.toContain("Availability");
       await shutdown();
     });
   });

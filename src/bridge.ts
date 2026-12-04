@@ -95,10 +95,11 @@ import {
   createFanAccessory,
   createLightAccessory,
   createSceneAccessory,
+  stateCharacteristics,
   updateAccessoryState,
   updateFanAccessoryState,
 } from "./accessories.ts";
-import type { AdaptiveWhite, PublishFn } from "./accessories.ts";
+import type { AdaptiveWhite, GetStateFn, PublishFn } from "./accessories.ts";
 import {
   type HomeKitState,
   type RawState,
@@ -111,6 +112,7 @@ import {
   z2mToHomeKit,
   z2mWriteToHomeKit,
 } from "./convert.ts";
+import { type Availability, parseAvailability } from "./availability.ts";
 import { createMetrics, startMetricsServer } from "./metrics.ts";
 import type {
   HapConnection,
@@ -149,20 +151,25 @@ export function buildStatusData(
   heatedBedding?: HeatedBeddingSource,
   curtains?: CurtainSource,
   vacuumReports: ReadonlyMap<string, string> = new Map(),
+  availability: ReadonlyMap<string, Availability> = new Map(),
 ): StatusData {
   return {
     mqtt,
     hap: { connections: hapConnections },
     bridge: { name: config.bridge.name, version },
-    devices: config.devices.map((d) => ({
-      name: d.name,
-      topic: d.topic,
-      type: d.type,
-      capabilities: [...d.capabilities],
-      ...(d.scenes ? { scenes: d.scenes } : {}),
-      ...(d.whiteChannels ? { light: d } : {}),
-      state: stateCache.get(d.topic) ?? null,
-    })),
+    devices: config.devices.map((d) => {
+      const reported = availability.get(d.topic);
+      return {
+        name: d.name,
+        topic: d.topic,
+        type: d.type,
+        capabilities: [...d.capabilities],
+        ...(d.scenes ? { scenes: d.scenes } : {}),
+        ...(d.whiteChannels ? { light: d } : {}),
+        state: stateCache.get(d.topic) ?? null,
+        ...(reported ? { availability: reported } : {}),
+      };
+    }),
     ...(config.heatedBedding?.length
       ? {
           heatedBedding: config.heatedBedding.map((entry) => {
@@ -267,6 +274,12 @@ export async function startBridge(
   const recentlyWritten = (topic: string): HomeKitState =>
     overlayOf(unconfirmedWrites.get(topic) ?? {});
   const pendingGetTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const availability = new Map<string, Availability>();
+  const availabilityTopics = new Map<string, AccessoryEntry>();
+  const isOffline = (topic: string): boolean =>
+    availability.get(topic) === "offline";
+  const unavailable = () =>
+    new HapStatusError(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
   let stableTimer: ReturnType<typeof setTimeout> | undefined;
   let heatedBedding: HeatedBeddingMQTT | undefined;
   let curtains: CurtainMQTT | undefined;
@@ -311,6 +324,11 @@ export async function startBridge(
       scheduleGetRetry(device, attempt + 1);
     }, delay);
     pendingGetTimers.set(device.topic, timer);
+  }
+
+  function requestState(device: Config["devices"][number]): void {
+    if (stateCache.has(device.topic)) publishGet(device);
+    else scheduleGetRetry(device, 0);
   }
 
   let metrics: Metrics | undefined;
@@ -362,7 +380,7 @@ export async function startBridge(
   function updateMetrics(): void {
     metrics?.mqttConnected.set(mqttConnected() ? 1 : 0);
     let unknown = config.devices.filter(
-      (device) => !stateCache.has(device.topic),
+      (device) => !stateCache.has(device.topic) || isOffline(device.topic),
     ).length;
     for (const entry of config.heatedBedding ?? []) {
       if (
@@ -393,6 +411,11 @@ export async function startBridge(
       reject(new Error("MQTT disconnected"));
     vacuumReports.clear();
     for (const vacuum of vacuumAccessories) vacuum.update();
+    const offline = [...availabilityTopics.values()].filter((entry) =>
+      isOffline(entry.device.topic),
+    );
+    availability.clear();
+    for (const entry of offline) showCachedState(entry);
     cancelAllRetries();
     updateMetrics();
   }
@@ -424,6 +447,58 @@ export async function startBridge(
     }
     return mqttClient;
   };
+
+  const deviceCheck = (topic: string) => () => {
+    prePublishCheck();
+    if (isOffline(topic)) throw unavailable();
+  };
+
+  // A device that Zigbee2MQTT reports offline is not serving the state that the
+  // bridge cached. Its writes and timers are dropped, since no report can
+  // confirm them, and its characteristics report the failure.
+  function goOffline(entry: AccessoryEntry): void {
+    const topic = entry.device.topic;
+    setUnconfirmed(topic, {});
+    dropHeldBrightness(topic);
+    clearTimeout(pendingGetTimers.get(topic));
+    for (const characteristic of stateCharacteristics(entry.accessory))
+      characteristic.updateValue(unavailable());
+  }
+
+  function showCachedState(entry: AccessoryEntry): void {
+    for (const characteristic of stateCharacteristics(entry.accessory))
+      characteristic.updateValue(characteristic.value);
+    const state = entry.getState(entry.device.topic);
+    if (state) applyToHomeKit(entry, state, true);
+  }
+
+  function handleAvailability(entry: AccessoryEntry, payload: string): void {
+    const { name, topic } = entry.device;
+    const message = parseAvailability(payload);
+    if (message === "invalid") {
+      log.error(
+        `Invalid availability message for "${name}" on ${topic}/availability; ignored`,
+      );
+      metrics?.mqttErrors.inc();
+      return;
+    }
+    const before = availability.get(topic);
+    if (message === "cleared") availability.delete(topic);
+    else availability.set(topic, message);
+    if (message === "offline") {
+      if (before !== "offline") {
+        log.log(
+          `"${name}" is offline in Zigbee2MQTT; HomeKit shows No Response`,
+        );
+        goOffline(entry);
+      }
+    } else if (before === "offline") {
+      log.log(`"${name}" is back in Zigbee2MQTT`);
+      showCachedState(entry);
+      if (message === "online") requestState(entry.device);
+    }
+    updateMetrics();
+  }
 
   const rawPublish = (mqttTopic: string, message: string) => {
     prePublishCheck().publish(mqttTopic, message);
@@ -598,6 +673,7 @@ export async function startBridge(
     fade?: (converted: Record<string, unknown>) => Record<string, unknown>,
   ): PublishFn {
     return (topic, written, source) => {
+      if (isOffline(topic)) throw unavailable();
       const entry = accessoryMap.get(topic);
       const adaptiveController =
         entry && adaptiveLightingController(entry.accessory);
@@ -720,6 +796,7 @@ export async function startBridge(
         heatedBedding?.source,
         curtains?.source,
         vacuumReports,
+        availability,
       );
     metricsServer = startMetricsServer(
       config.metrics.port,
@@ -749,6 +826,7 @@ export async function startBridge(
     device: Config["devices"][number];
     updateState: typeof updateAccessoryState;
     publish: PublishFn;
+    getState: GetStateFn;
     acceptsAdaptiveTemperature: (temperature: number) => boolean;
   }
   const accessoryMap = new Map<string, AccessoryEntry>();
@@ -781,7 +859,7 @@ export async function startBridge(
     const publish = proto.publish(device);
     const getState = (topic: string) => {
       const raw = stateCache.get(topic);
-      if (!raw) return;
+      if (!raw || isOffline(topic)) return;
       const state = withoutWritten(
         proto.toHomeKit(raw, raw, device),
         unconfirmedWrites.get(topic) ?? {},
@@ -868,14 +946,15 @@ export async function startBridge(
       },
     };
 
+    const check = deviceCheck(device.topic);
     const isFan = device.capabilities.includes("fan");
     const accessory = isFan
-      ? createFanAccessory(device, publish, getState, prePublishCheck)
+      ? createFanAccessory(device, publish, getState, check)
       : createLightAccessory(
           device,
           publish,
           getState,
-          prePublishCheck,
+          check,
           adaptiveTemperature,
           device.capabilities.includes("color_hs") ? white : undefined,
         );
@@ -886,11 +965,13 @@ export async function startBridge(
       device,
       updateState: isFan ? updateFanAccessoryState : updateAccessoryState,
       publish,
+      getState,
       acceptsAdaptiveTemperature,
     };
     accessoryMap.set(device.topic, entry);
     switch (device.type) {
       case "z2m":
+        availabilityTopics.set(`${device.topic}/availability`, entry);
         break;
       case "wled":
         wledTopicMap.set(`${device.topic}/g`, {
@@ -1086,7 +1167,7 @@ export async function startBridge(
           return [`${d.topic}/g`, `${d.topic}/c`];
       }
     });
-    topics.push(...vacuumRoutes.keys());
+    topics.push(...availabilityTopics.keys(), ...vacuumRoutes.keys());
     mqttClient.subscribe(topics, (error, grants = [], packet) => {
       const denied = deniedTopics(grants, packet?.granted);
       if (!error && denied.length === 0) return;
@@ -1103,11 +1184,7 @@ export async function startBridge(
     for (const device of config.devices) {
       switch (device.type) {
         case "z2m":
-          if (stateCache.has(device.topic)) {
-            publishGet(device);
-          } else {
-            scheduleGetRetry(device, 0);
-          }
+          requestState(device);
           break;
         case "wled":
           break;
@@ -1132,6 +1209,7 @@ export async function startBridge(
       clearTimeout(pendingTimer);
       pendingGetTimers.delete(deviceTopic);
     }
+    if (isOffline(deviceTopic)) return;
 
     const protocol = protocols[entry.device.type];
     const before = unconfirmedWrites.get(deviceTopic) ?? {};
@@ -1159,6 +1237,14 @@ export async function startBridge(
       vacuumReports.set(topic, payload.toString());
       for (const update of vacuumRoute.updates) update();
       updateMetrics();
+      return;
+    }
+    const availabilityEntry = availabilityTopics.get(topic);
+    if (availabilityEntry) {
+      metrics?.mqttMessagesReceived
+        .labels(availabilityEntry.device.topic)
+        .inc();
+      handleAvailability(availabilityEntry, payload.toString());
       return;
     }
     // Try WLED sub-topic lookup first.
