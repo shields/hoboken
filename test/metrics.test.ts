@@ -1098,6 +1098,36 @@ describe("status page (GET /)", () => {
     expect(body).toContain("&lt;script&gt;");
   });
 
+  test("escapes HTML in a device's availability and its topic", async () => {
+    const register = new Registry();
+    const getStatus: GetStatusFn = () =>
+      makeStatus({
+        devices: [
+          {
+            name: "Evil",
+            topic: "<b>evil",
+            type: "z2m",
+            capabilities: ["on_off"],
+            state: null,
+            availability: "<i>offline",
+          },
+        ],
+      });
+    ms = startMetricsServer(0, register, undefined, getStatus);
+
+    await listening(ms.server);
+    const port = addr(ms.server);
+
+    const body = await (
+      await fetch(`http://127.0.0.1:${String(port)}/`)
+    ).text();
+    expect(body).toContain(
+      'Availability <span class="topic">&lt;b&gt;evil/availability</span></div>&lt;i&gt;offline',
+    );
+    expect(body).not.toContain("<i>offline");
+    expect(body).not.toContain("<b>evil/availability");
+  });
+
   test("shows scenes when present", async () => {
     const register = new Registry();
     const getStatus: GetStatusFn = () =>

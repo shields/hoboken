@@ -352,7 +352,10 @@ this changes what HomeKit shows, and names only the groups that differ: three
 writes of the brightness that the light already has log nothing. One
 timer per device is set for the earliest deadline. The update goes through
 the path that a report does, so a color that the light shows then turns
-Adaptive Lighting off, as a report does.
+Adaptive Lighting off, as a report does. A device that Zigbee2MQTT reports
+[offline](mqtt.md#zigbee2mqtt-availability) drops its unconfirmed writes and the
+timer at once without applying anything, and a report that arrives while it is
+offline is cached but not applied.
 
 Until then a read from HomeKit gets what was written, not the cached state:
 the device's state lacks the values of an unconfirmed group, and a
@@ -391,7 +394,8 @@ that HomeKit wrote.
 
 When the timer ends the brightness reaches HomeKit as a report's values do, so
 Adaptive Lighting's controller recomputes for it. A HomeKit write that carries
-brightness drops the held one, and so does shutdown. A brightness that no
+brightness drops the held one, and so do shutdown and a device that Zigbee2MQTT
+reports [offline](mqtt.md#zigbee2mqtt-availability). A brightness that no
 report confirms is undone after 2000 ms without being held. A read gets the
 characteristic's value, because the device's state lacks a held brightness as
 it lacks an unconfirmed written group. WLED and other devices are not held: a

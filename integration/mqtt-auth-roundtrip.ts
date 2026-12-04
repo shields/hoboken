@@ -20,7 +20,12 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { Characteristic, HAPStorage, Service } from "@homebridge/hap-nodejs";
+import {
+  Characteristic,
+  HAPStatus,
+  HAPStorage,
+  Service,
+} from "@homebridge/hap-nodejs";
 import { HttpClient } from "hap-controller";
 import { connectAsync, type MqttClient } from "mqtt";
 import { startBridge } from "../src/bridge.ts";
@@ -66,6 +71,7 @@ const AUTH: BrokerAuth = {
   acl: [
     "user hoboken",
     `topic read ${Z2M_TOPIC}`,
+    `topic read ${Z2M_TOPIC}/availability`,
     `topic write ${Z2M_TOPIC}/set`,
     `topic write ${Z2M_TOPIC}/get`,
     `topic read ${PREFIX}/bridge/availability`,
@@ -525,6 +531,16 @@ describe(
         await write({ [lightOn]: false });
         await poll(() => lightWrites.length > count);
         assert.deepEqual(lightWrites.at(-1), { state: "OFF" });
+      });
+
+      test("Zigbee2MQTT availability reaches the bridge under the ACL", async () => {
+        const failed = async () =>
+          (await get(lightOn))[0]?.status ===
+          HAPStatus.SERVICE_COMMUNICATION_FAILURE;
+        await publish(`${Z2M_TOPIC}/availability`, { state: "offline" }, true);
+        await poll(failed);
+        await publish(`${Z2M_TOPIC}/availability`, { state: "online" }, true);
+        await poll(async () => !(await failed()));
       });
 
       test("heated bedding reports state and carries a confirmed write under the ACL", async () => {

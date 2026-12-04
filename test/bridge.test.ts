@@ -7710,6 +7710,29 @@ describe("Zigbee2MQTT availability", () => {
     }
   });
 
+  test("a device with no state whose availability is cleared is asked for it until it answers", async () => {
+    const origRandom = Math.random;
+    Math.random = () => 0.5;
+    jest.useFakeTimers();
+    try {
+      const { availability, report, gets, shutdown } = await start();
+      availability(OFFLINE);
+      jest.advanceTimersByTime(60000);
+      expect(gets()).toEqual([]);
+      availability("");
+      jest.advanceTimersByTime(300);
+      expect(gets()).toHaveLength(1);
+      jest.advanceTimersByTime(2300);
+      expect(gets()).toHaveLength(2);
+      report({ state: "ON" });
+      jest.advanceTimersByTime(60000);
+      expect(gets()).toHaveLength(2);
+      await shutdown();
+    } finally {
+      Math.random = origRandom;
+    }
+  });
+
   test("going offline cancels the retries for a device with no state", async () => {
     const origRandom = Math.random;
     Math.random = () => 0.5;
@@ -7915,9 +7938,10 @@ describe("Zigbee2MQTT availability", () => {
   test("a loss of the connection leaves a device that was never offline alone", async () => {
     const { on, report, shutdown } = await start();
     report({ state: "ON" });
+    on.updateValue(false);
     mockClient.lose();
     expect(on.statusCode).toBe(HAPStatus.SUCCESS);
-    expect(on.value).toBe(true);
+    expect(on.value).toBe(false);
     await shutdown();
   });
 

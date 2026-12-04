@@ -132,8 +132,10 @@ nothing. Unconfirmed writes, their 2000 ms deadlines, a brightness held for a
 settle, and the state retries are dropped when the device goes offline, so
 nothing later reverts HomeKit's values. A state report that arrives meanwhile is
 cached but not shown. When the device comes back, or its availability is
-cleared, the bridge shows the cached state, and, for an online message, asks for
-a fresh one on `<topic>/get`.
+cleared, the bridge shows the cached state. It asks for a fresh one on
+`<topic>/get` for an online message, and for a cleared one only when it has no
+state cached, as it does when it connects: a device with no state is asked again
+with backoff until it answers.
 
 Hoboken forgets every availability when the connection closes, because a broker
 that lost its retained messages would otherwise leave a device offline for good,

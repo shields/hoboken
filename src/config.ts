@@ -634,7 +634,12 @@ function validateEndpointTopics(
             `${device.topic}/c`,
             `${device.topic}/api`,
           ]
-        : [device.topic, `${device.topic}/set`, `${device.topic}/get`];
+        : [
+            device.topic,
+            `${device.topic}/availability`,
+            `${device.topic}/set`,
+            `${device.topic}/get`,
+          ];
     if (routes.some((topic) => owners.has(topic))) {
       throw new Error("device route collides with an endpoint topic");
     }

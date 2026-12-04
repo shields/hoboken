@@ -682,6 +682,44 @@ describe("validateConfig", () => {
     ).toThrow("collides with an endpoint topic");
   });
 
+  describe("a Zigbee2MQTT device's availability topic", () => {
+    const withDevice = (type: string, topic: string) => {
+      const data = validConfig();
+      const device = data.devices[0]! as Record<string, unknown>;
+      delete device.scenes;
+      device.type = type;
+      device.topic = topic;
+      return data;
+    };
+
+    test("cannot be a heated bedding controller's", () => {
+      expect(() =>
+        validateConfig({
+          ...withDevice("z2m", "tuya/bed"),
+          heatedBedding: [heatedBedding],
+        }),
+      ).toThrow("collides with an endpoint topic");
+    });
+
+    test("cannot be a Rockville vacuum's", () => {
+      expect(() =>
+        validateConfig({
+          ...withDevice("z2m", "rockville/down-stairs"),
+          vacuums: [{ name: "Downstairs", device: "down-stairs" }],
+        }),
+      ).toThrow("collides with an endpoint topic");
+    });
+
+    test("is not claimed by a WLED device", () => {
+      expect(
+        validateConfig({
+          ...withDevice("wled", "tuya/bed"),
+          heatedBedding: [heatedBedding],
+        }).devices,
+      ).toHaveLength(1);
+    });
+  });
+
   test.each([
     ["result", "tuya/bed/side_a/result"],
     ["set", "tuya/bed/side_a/set"],

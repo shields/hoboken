@@ -495,7 +495,8 @@ export async function startBridge(
     } else if (before === "offline") {
       log.log(`"${name}" is back in Zigbee2MQTT`);
       showCachedState(entry);
-      if (message === "online") requestState(entry.device);
+      if (message === "online" || !stateCache.has(topic))
+        requestState(entry.device);
     }
     updateMetrics();
   }

@@ -119,8 +119,6 @@ test(
     };
     const failure = HAPStatus.SERVICE_COMMUNICATION_FAILURE;
 
-    // The retained state is there, but the device is offline, so a read fails
-    // and a write publishes nothing.
     await poll(async () => (await read()) === failure);
     assert.equal(await write(true), failure);
     await publish("/availability", { state: "online" });
