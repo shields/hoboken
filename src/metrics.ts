@@ -594,8 +594,12 @@ function renderHomeKitSection(
   capabilities: Capability[],
   vtPrefix: string,
   type: DeviceType,
-  light?: WledLight,
+  light: WledLight | undefined,
+  offline: boolean,
 ): string {
+  if (offline) {
+    return `<div class="label">HomeKit</div>\n<span class="na">No Response</span>`;
+  }
   if (state === null) {
     return `<div class="label">HomeKit</div>\n<span class="na">No state received</span>`;
   }
@@ -665,6 +669,7 @@ function renderStatusContent(data: StatusData): string {
       vtPrefix,
       device.type,
       device.light,
+      device.availability === "offline",
     );
 
     let mqttStateHtml: string;

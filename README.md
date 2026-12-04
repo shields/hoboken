@@ -349,16 +349,17 @@ python3 -c "import random; b=random.randbytes(6); excluded={d*8 for d in '012345
   (`Settings → Sync Interfaces → MQTT → Send on change → Retain`) so the broker
   delivers the last `/g` and `/c` values when the bridge subscribes.
 - **Zigbee2MQTT device or group offline**: when Zigbee2MQTT publishes
-  `<topic>/availability` as offline, reads and writes fail with the same error
-  and the characteristics report it, so HomeKit shows "No Response" instead of
-  the last state. A write publishes nothing, and the writes that no report had
-  confirmed are dropped. When the device comes back, the bridge shows its cached
-  state and requests a fresh one with `{topic}/get`. Without an availability
-  message, which is what a Zigbee2MQTT with availability disabled sends, nothing
-  changes. A message that is not `{"state":"online"}`, `{"state":"offline"}`, or
-  the plain word, is logged without its text, counted in
-  `hoboken_mqtt_errors_total`, and ignored; an empty one, which Zigbee2MQTT sends
-  to remove the topic, clears the availability. See
+  `<topic>/availability` as offline, reads and writes fail with the same error,
+  so the Home app shows "No Response" instead of the last state when it next
+  reads; HAP has no event that pushes an error status. A write publishes
+  nothing, and the writes that no report had confirmed are dropped. When the
+  device comes back, the bridge applies its cached state, which HomeKit receives
+  as changes where it differs, and requests a fresh one with `{topic}/get`.
+  Without an availability message, which is what a Zigbee2MQTT with availability
+  disabled sends, nothing changes. A message that is not `{"state":"online"}`,
+  `{"state":"offline"}`, or the plain word, is logged without its text, counted
+  in `hoboken_mqtt_errors_total`, and ignored; an empty one, which Zigbee2MQTT
+  sends to remove the topic, clears the availability. See
   [doc/mqtt.md](doc/mqtt.md#zigbee2mqtt-availability).
 - **MQTT reconnect**: re-subscribes and refreshes state automatically, and
   forgets every device's availability until the broker delivers it again. The
