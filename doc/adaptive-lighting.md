@@ -69,8 +69,9 @@ of the night into a single hold.
 ## What is published
 
 The `adaptiveTemperature` hook from `startBridge` remembers each temperature
-and accepts it for publishing only while MQTT is connected and the light is on
-at another temperature (`shouldPublishAdaptiveTemperature`). A WLED light is
+and accepts it for publishing only while MQTT is connected, Zigbee2MQTT does
+not report the light [offline](mqtt.md#zigbee2mqtt-availability), and the light
+is on at another temperature (`shouldPublishAdaptiveTemperature`). A WLED light is
 also accepted while it is known to be off: the message has no `on` and no
 `bri`, so WLED stores the color and the light stays off.
 
@@ -86,7 +87,8 @@ temperature sent, per device, and does not send it again while the light stays
 off and untouched. A report that shows the light on, and any other publish for
 the device, forget it, so a light that goes off again is sent the temperature
 at the next update. A light of unknown power is sent nothing, and so is one
-when MQTT is disconnected. No report confirms that a given bulb, or a group's
+that Zigbee2MQTT reports offline, and every light when MQTT is disconnected. No
+report confirms that a given bulb, or a group's
 cast, honors the flag. The command carries the temperature as asked, because
 Zigbee2MQTT clamps `color_temp` to a bulb's range but not a raw command, and a
 bulb may clamp or refuse one beyond its range.
@@ -160,7 +162,9 @@ temperature.
   the characteristic on already and sends nothing, and neither does undoing a
   turn-off that no report confirmed. A bridge that restarts finds the
   characteristic off, so the first report of a light that is on counts as a
-  turn-on.
+  turn-on. So does the cached state that the bridge applies when a light comes
+  back from [offline](mqtt.md#zigbee2mqtt-availability), if it shows the light
+  on and the characteristic shows it off.
 - **Brightness.** A Zigbee2MQTT light's reported brightness is held until it
   has stood for 10 s (`BRIGHTNESS_SETTLE_MS`), with or without Adaptive
   Lighting; see [Reported brightness is held](color-coalescing.md#reported-brightness-is-held).
@@ -175,7 +179,7 @@ temperature.
   not held: it reports brightness 0 while off and its real brightness once on,
   and the temperature for that follows at once. Turning Adaptive Lighting off
   does not release a held brightness, which HomeKit shows when it has stood,
-  and shutting down drops it.
+  and shutting down, or Zigbee2MQTT reporting the light offline, drops it.
 
 ## A color or temperature in the same request
 
