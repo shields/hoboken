@@ -125,17 +125,18 @@ message when Hoboken subscribes, so a restart or reconnect learns the current
 state at once.
 
 While a device is offline, Hoboken fails a read or write with
-`SERVICE_COMMUNICATION_FAILURE`, which the Home app shows as "No Response", and
-updates every state characteristic of its accessory with that error. A write,
-including a scene recall and a temperature from Adaptive Lighting, publishes
-nothing. Unconfirmed writes, their 2000 ms deadlines, a brightness held for a
-settle, and the state retries are dropped when the device goes offline, so
-nothing later reverts HomeKit's values. A state report that arrives meanwhile is
-cached but not shown. When the device comes back, or its availability is
-cleared, the bridge shows the cached state. It asks for a fresh one on
-`<topic>/get` for an online message, and for a cleared one only when it has no
-state cached, as it does when it connects: a device with no state is asked again
-with backoff until it answers.
+`SERVICE_COMMUNICATION_FAILURE`, which the Home app shows as "No Response" the
+next time it reads. HAP has no event for an error status, so nothing is pushed
+when the device goes offline. A write, including a scene recall and a
+temperature from Adaptive Lighting, publishes nothing. Unconfirmed writes, their
+2000 ms deadlines, a brightness held for a settle, and the state retries are
+dropped when the device goes offline, so nothing later reverts HomeKit's values.
+A state report that arrives meanwhile is cached but not shown. When the device
+comes back, or its availability is cleared, the bridge applies the cached state,
+which reaches HomeKit as a change for each value that differs. It asks for a
+fresh one on `<topic>/get` for an online message, and for a cleared one only
+when it has no state cached, as it does when it connects: a device with no state
+is asked again with backoff until it answers.
 
 Hoboken forgets every availability when the connection closes, because a broker
 that lost its retained messages would otherwise leave a device offline for good,
@@ -148,7 +149,9 @@ empty message, which Zigbee2MQTT retains to remove the topic when it renames a
 device, clears the availability.
 
 The status page shows the raw availability under each device that has received
-one, and `hoboken_devices_state_unknown` counts an offline device.
+one, and `hoboken_devices_state_unknown` counts an offline device. For an
+offline device it shows "No Response" in the HomeKit section, as it does for an
+unavailable heated bedding zone, above the raw cached state.
 
 ## Refused connections and subscriptions
 

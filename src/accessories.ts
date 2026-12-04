@@ -426,40 +426,6 @@ export function updateFanAccessoryState(
   }
 }
 
-// The characteristics that carry the device's state, which a device that
-// Zigbee2MQTT reports offline shows as "No Response".
-export function stateCharacteristics(accessory: Accessory): Characteristic[] {
-  return [
-    [
-      Service.Lightbulb,
-      [
-        Characteristic.On,
-        Characteristic.Brightness,
-        Characteristic.Hue,
-        Characteristic.Saturation,
-        Characteristic.ColorTemperature,
-      ],
-    ],
-    [
-      Service.Fanv2,
-      [
-        Characteristic.Active,
-        Characteristic.RotationSpeed,
-        Characteristic.TargetFanState,
-      ],
-    ],
-  ].flatMap(([serviceType, types]) => {
-    const service = accessory.getService(
-      serviceType as typeof Service.Lightbulb,
-    );
-    return service
-      ? (types as (typeof Characteristic.On)[])
-          .filter((type) => service.testCharacteristic(type))
-          .map((type) => service.getCharacteristic(type))
-      : [];
-  });
-}
-
 export function createSceneAccessory(
   device: DeviceConfig,
   scene: SceneConfig,

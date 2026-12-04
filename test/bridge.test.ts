@@ -7605,25 +7605,35 @@ describe("Zigbee2MQTT availability", () => {
     }
   }
 
-  test("a device reported offline fails reads and shows No Response", async () => {
-    const { service, on, brightness, report, availability, shutdown } =
-      await start();
+  function notifications(characteristic: Characteristic) {
+    const seen: { oldValue: unknown; newValue: unknown }[] = [];
+    characteristic.on("change", ({ oldValue, newValue }) => {
+      if (oldValue !== newValue) seen.push({ oldValue, newValue });
+    });
+    return seen;
+  }
+
+  test("a device reported offline fails every read, so the Home app shows No Response", async () => {
+    const { service, on, report, availability, shutdown } = await start();
     report({ state: "ON", brightness: 254 });
     expect(await on.handleGetRequest()).toBe(true);
+    const seen = notifications(on);
     availability(OFFLINE);
-    expect(
-      [
-        Characteristic.On,
-        Characteristic.Brightness,
-        Characteristic.Hue,
-        Characteristic.Saturation,
-        Characteristic.ColorTemperature,
-      ].map((type) => service.getCharacteristic(type).statusCode),
-    ).toEqual(Array.from({ length: 5 }, () => NO_RESPONSE));
-    expect(on.statusCode).toBe(NO_RESPONSE);
-    expect(brightness.statusCode).toBe(NO_RESPONSE);
-    expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
-    expect(await rejection(brightness.handleGetRequest())).toBe(NO_RESPONSE);
+    expect(seen).toEqual([]);
+    const types = [
+      Characteristic.On,
+      Characteristic.Brightness,
+      Characteristic.Hue,
+      Characteristic.Saturation,
+      Characteristic.ColorTemperature,
+    ];
+    const results: unknown[] = [];
+    for (const type of types)
+      results.push(
+        await rejection(service.getCharacteristic(type).handleGetRequest()),
+      );
+    expect(results).toEqual(Array.from({ length: 5 }, () => NO_RESPONSE));
+    expect(on.value).toBe(true);
     await shutdown();
   });
 
@@ -7648,18 +7658,21 @@ describe("Zigbee2MQTT availability", () => {
     await shutdown();
   });
 
-  test("a device that comes back is served again with its cached state pushed", async () => {
+  test("a device that comes back is read again, and the values that differ reach HomeKit as changes", async () => {
     const { on, brightness, report, availability, gets, shutdown } =
       await start();
     report({ state: "ON", brightness: 254 });
     on.updateValue(false);
     availability(OFFLINE);
+    const onChanges = notifications(on);
+    const brightnessChanges = notifications(brightness);
     availability(ONLINE);
-    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
-    expect(brightness.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(onChanges).toEqual([{ oldValue: false, newValue: true }]);
+    expect(brightnessChanges).toEqual([]);
     expect(on.value).toBe(true);
     expect(brightness.value).toBe(100);
     expect(await on.handleGetRequest()).toBe(true);
+    expect(await brightness.handleGetRequest()).toBe(100);
     expect(gets().map((p) => p.topic)).toEqual([`${LIVING_ROOM}/get`]);
     await shutdown();
   });
@@ -7682,7 +7695,6 @@ describe("Zigbee2MQTT availability", () => {
     availability(ONLINE);
     availability(ONLINE);
     expect(gets()).toHaveLength(before);
-    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
     expect(await on.handleGetRequest()).toBe(true);
     await shutdown();
   });
@@ -7754,12 +7766,15 @@ describe("Zigbee2MQTT availability", () => {
     const { on, report, availability, shutdown } = await start();
     report({ state: "OFF" });
     availability(OFFLINE);
+    const seen = notifications(on);
     report({ state: "ON" });
     expect(on.value).toBe(false);
-    expect(on.statusCode).toBe(NO_RESPONSE);
+    expect(seen).toEqual([]);
+    expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
     availability(ONLINE);
     expect(on.value).toBe(true);
-    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(seen).toEqual([{ oldValue: false, newValue: true }]);
+    expect(await on.handleGetRequest()).toBe(true);
     await shutdown();
   });
 
@@ -7767,7 +7782,6 @@ describe("Zigbee2MQTT availability", () => {
     const { on, availability, shutdown } = await start();
     availability(OFFLINE);
     availability(ONLINE);
-    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
     expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
     await shutdown();
   });
@@ -7776,9 +7790,9 @@ describe("Zigbee2MQTT availability", () => {
     const { hue, report, availability, shutdown } = await start();
     report({ state: "ON", color_mode: "color_temp", color_temp: 300 });
     availability(OFFLINE);
-    expect(hue.statusCode).toBe(NO_RESPONSE);
+    expect(await rejection(hue.handleGetRequest())).toBe(NO_RESPONSE);
     availability(ONLINE);
-    expect(hue.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(await hue.handleGetRequest()).toBe(hue.value);
     await shutdown();
   });
 
@@ -7796,7 +7810,7 @@ describe("Zigbee2MQTT availability", () => {
       expect(
         output.lines().filter((line) => line.includes("No report confirmed")),
       ).toEqual([]);
-      expect(on.statusCode).toBe(NO_RESPONSE);
+      expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
       availability(ONLINE);
       expect(on.value).toBe(false);
       await shutdown();
@@ -7813,10 +7827,13 @@ describe("Zigbee2MQTT availability", () => {
       report({ state: "ON", brightness: 127 });
       expect(brightness.value).toBe(100);
       availability(OFFLINE);
+      const seen = notifications(brightness);
       jest.advanceTimersByTime(60000);
-      expect(brightness.statusCode).toBe(NO_RESPONSE);
+      expect(seen).toEqual([]);
+      expect(await rejection(brightness.handleGetRequest())).toBe(NO_RESPONSE);
       availability(ONLINE);
       expect(brightness.value).toBe(50);
+      expect(seen).toEqual([{ oldValue: 100, newValue: 50 }]);
       await shutdown();
     } finally {
       jest.useRealTimers();
@@ -7827,9 +7844,9 @@ describe("Zigbee2MQTT availability", () => {
     const { on, report, availability, shutdown } = await start();
     report({ state: "ON" });
     availability("offline");
-    expect(on.statusCode).toBe(NO_RESPONSE);
+    expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
     availability("online");
-    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(await on.handleGetRequest()).toBe(true);
     await shutdown();
   });
 
@@ -7840,7 +7857,6 @@ describe("Zigbee2MQTT availability", () => {
     availability(OFFLINE);
     availability("");
     expect(gets()).toHaveLength(before);
-    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
     expect(await on.handleGetRequest()).toBe(true);
     const asked = gets().length;
     availability("");
@@ -7877,11 +7893,9 @@ describe("Zigbee2MQTT availability", () => {
           const { on, report, availability, shutdown } = await start();
           report({ state: "ON" });
           availability(payload);
-          expect(on.statusCode).toBe(HAPStatus.SUCCESS);
           expect(await on.handleGetRequest()).toBe(true);
           availability(OFFLINE);
           availability(payload);
-          expect(on.statusCode).toBe(NO_RESPONSE);
           expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
           const lines = output
             .lines()
@@ -7922,16 +7936,16 @@ describe("Zigbee2MQTT availability", () => {
     const { on, report, availability, shutdown } = await start();
     report({ state: "ON" });
     availability(OFFLINE);
-    expect(on.statusCode).toBe(NO_RESPONSE);
+    expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
     mockClient.lose();
-    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(await on.handleGetRequest()).toBe(true);
     mockClient.connected = true;
     mockClient.emit("connect");
     expect(mockClient.subscriptions.at(-1)).toContain(
       `${LIVING_ROOM}/availability`,
     );
     availability(OFFLINE);
-    expect(on.statusCode).toBe(NO_RESPONSE);
+    expect(await rejection(on.handleGetRequest())).toBe(NO_RESPONSE);
     await shutdown();
   });
 
@@ -7939,13 +7953,14 @@ describe("Zigbee2MQTT availability", () => {
     const { on, report, shutdown } = await start();
     report({ state: "ON" });
     on.updateValue(false);
+    const seen = notifications(on);
     mockClient.lose();
-    expect(on.statusCode).toBe(HAPStatus.SUCCESS);
+    expect(seen).toEqual([]);
     expect(on.value).toBe(false);
     await shutdown();
   });
 
-  test("a fan reported offline shows No Response on every characteristic", async () => {
+  test("a fan reported offline fails every read and write", async () => {
     const { bridge, shutdown } = await startBridge(
       {
         ...fanConfig(),
@@ -7978,11 +7993,11 @@ describe("Zigbee2MQTT availability", () => {
       "zigbee2mqtt/ceiling_fan/availability",
       Buffer.from('{"state":"offline"}'),
     );
-    expect(characteristics.map((c) => c.statusCode)).toEqual([
-      NO_RESPONSE,
-      NO_RESPONSE,
-      NO_RESPONSE,
-    ]);
+    expect(
+      await Promise.all(
+        characteristics.map((c) => rejection(c.handleGetRequest())),
+      ),
+    ).toEqual([NO_RESPONSE, NO_RESPONSE, NO_RESPONSE]);
     expect(await rejection(characteristics[0]!.handleSetRequest(1))).toBe(
       NO_RESPONSE,
     );
@@ -7994,16 +8009,12 @@ describe("Zigbee2MQTT availability", () => {
       "zigbee2mqtt/ceiling_fan/availability",
       Buffer.from('{"state":"online"}'),
     );
-    expect(characteristics.map((c) => c.statusCode)).toEqual([
-      HAPStatus.SUCCESS,
-      HAPStatus.SUCCESS,
-      HAPStatus.SUCCESS,
-    ]);
+    expect(await characteristics[0]!.handleGetRequest()).toBe(1);
     expect(characteristics[0]!.value).toBe(1);
     await shutdown();
   });
 
-  test("a device without color has no color characteristics to fail", async () => {
+  test("a device without color fails its On read", async () => {
     const { bridge, shutdown } = await startBridge(testConfig(), VERSION);
     mockClient.connected = true;
     mockClient.emit("connect");
@@ -8015,9 +8026,11 @@ describe("Zigbee2MQTT availability", () => {
     const service = bridge.bridgedAccessories[2]!.getService(
       Service.Lightbulb,
     )!;
-    expect(service.getCharacteristic(Characteristic.On).statusCode).toBe(
-      NO_RESPONSE,
-    );
+    expect(
+      await rejection(
+        service.getCharacteristic(Characteristic.On).handleGetRequest(),
+      ),
+    ).toBe(NO_RESPONSE);
     expect(service.testCharacteristic(Characteristic.Brightness)).toBe(false);
     await shutdown();
   });
@@ -8039,7 +8052,6 @@ describe("Zigbee2MQTT availability", () => {
     const bedroom = bridge.bridgedAccessories[2]!.getService(
       Service.Lightbulb,
     )!.getCharacteristic(Characteristic.On);
-    expect(bedroom.statusCode).toBe(HAPStatus.SUCCESS);
     expect(await bedroom.handleGetRequest()).toBe(true);
     await shutdown();
   });

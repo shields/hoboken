@@ -1128,6 +1128,75 @@ describe("status page (GET /)", () => {
     expect(body).not.toContain("<b>evil/availability");
   });
 
+  test("renders No Response in the HomeKit section for a device reported offline, beside its raw state", async () => {
+    const register = new Registry();
+    const device = (name: string, availability: string) => ({
+      name,
+      topic: `zigbee2mqtt/${name}`,
+      type: "z2m" as const,
+      capabilities: ["on_off" as const, "brightness" as const],
+      state: { state: "ON", brightness: 254 },
+      availability,
+    });
+    const getStatus: GetStatusFn = () =>
+      makeStatus({
+        devices: [device("down", "offline"), device("up", "online")],
+      });
+    ms = startMetricsServer(0, register, undefined, getStatus);
+
+    await listening(ms.server);
+    const port = addr(ms.server);
+
+    const body = await (
+      await fetch(`http://127.0.0.1:${String(port)}/`)
+    ).text();
+    const section = (name: string) =>
+      body
+        .slice(body.indexOf(`<h2>${name} `))
+        .split('<div class="device">', 1)[0]!;
+    const down = section("down");
+    expect(down).toContain(
+      '<div class="label">HomeKit</div>\n<span class="na">No Response</span>',
+    );
+    expect(down).not.toContain("-hk-");
+    expect(down).toContain('<td class="key">brightness</td>');
+    expect(down).toContain(
+      'Availability <span class="topic">zigbee2mqtt/down/availability</span></div>offline',
+    );
+    const up = section("up");
+    expect(up).not.toContain("No Response");
+    expect(up).toContain("-hk-Brightness");
+  });
+
+  test("renders No Response for a device reported offline that has no state", async () => {
+    const register = new Registry();
+    const getStatus: GetStatusFn = () =>
+      makeStatus({
+        devices: [
+          {
+            name: "Gone",
+            topic: "zigbee2mqtt/gone",
+            type: "z2m",
+            capabilities: ["on_off"],
+            state: null,
+            availability: "offline",
+          },
+        ],
+      });
+    ms = startMetricsServer(0, register, undefined, getStatus);
+
+    await listening(ms.server);
+    const port = addr(ms.server);
+
+    const body = await (
+      await fetch(`http://127.0.0.1:${String(port)}/`)
+    ).text();
+    expect(body).toContain(
+      '<div class="label">HomeKit</div>\n<span class="na">No Response</span>',
+    );
+    expect(body).toContain("No state received");
+  });
+
   test("shows scenes when present", async () => {
     const register = new Registry();
     const getStatus: GetStatusFn = () =>

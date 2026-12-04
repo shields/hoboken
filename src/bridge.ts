@@ -95,7 +95,6 @@ import {
   createFanAccessory,
   createLightAccessory,
   createSceneAccessory,
-  stateCharacteristics,
   updateAccessoryState,
   updateFanAccessoryState,
 } from "./accessories.ts";
@@ -455,19 +454,16 @@ export async function startBridge(
 
   // A device that Zigbee2MQTT reports offline is not serving the state that the
   // bridge cached. Its writes and timers are dropped, since no report can
-  // confirm them, and its characteristics report the failure.
+  // confirm them. HAP has no event for an error status, so the Home app learns
+  // of the failure when it next reads.
   function goOffline(entry: AccessoryEntry): void {
     const topic = entry.device.topic;
     setUnconfirmed(topic, {});
     dropHeldBrightness(topic);
     clearTimeout(pendingGetTimers.get(topic));
-    for (const characteristic of stateCharacteristics(entry.accessory))
-      characteristic.updateValue(unavailable());
   }
 
   function showCachedState(entry: AccessoryEntry): void {
-    for (const characteristic of stateCharacteristics(entry.accessory))
-      characteristic.updateValue(characteristic.value);
     const state = entry.getState(entry.device.topic);
     if (state) applyToHomeKit(entry, state, true);
   }
