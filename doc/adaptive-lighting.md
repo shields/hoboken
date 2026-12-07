@@ -131,7 +131,7 @@ A temperature that the controller sets on a Zigbee2MQTT light that is on, a
 single bulb or a group, is published with `"transition": 5` (seconds,
 `ADAPTIVE_TRANSITION_SECONDS`), so that the light fades to it. This covers the
 controller's updates and the temperature recomputed for a brightness, which
-after a change at a switch arrives 10 s late and would otherwise step the
+after a change at a switch arrives 3 s late and would otherwise step the
 color visibly. The transition is added to the message only, so the
 characteristic values are those of the temperature alone. Zigbee2MQTT reports
 the target temperature when it sends the command, so the bridge can confirm
@@ -166,14 +166,15 @@ temperature.
   back from [offline](mqtt.md#zigbee2mqtt-availability), if it shows the light
   on and the characteristic shows it off.
 - **Brightness.** A Zigbee2MQTT light's reported brightness is held until it
-  has stood for 10 s (`BRIGHTNESS_SETTLE_MS`), with or without Adaptive
+  has stood for 3 s (`BRIGHTNESS_SETTLE_MS`), with or without Adaptive
   Lighting; see [Reported brightness is held](color-coalescing.md#reported-brightness-is-held).
   The Brightness characteristic changes only then, so the controller recomputes
   the temperature once, for a brightness that stood, and the hook accepts it
   under the rule above. A group that a switch turns on reports full
-  brightness, then 12% fourteen ms later, then full again 5.2 s later, and
-  the light is sent no temperature for the 12%. A brightness set at a switch
-  changes the temperature 10 s late.
+  brightness, then 12% fourteen ms later, then full again 5.2 s later (within
+  1.4 s when its lights report at most 1 s apart), and the light is sent no
+  temperature for the 12%. A brightness set at a switch changes the temperature
+  3 s late.
 - A Brightness that HomeKit writes drops the held one, and the temperature
   recomputed for it is accepted at once. A WLED light's reported brightness is
   not held: it reports brightness 0 while off and its real brightness once on,

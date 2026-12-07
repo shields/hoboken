@@ -89,8 +89,8 @@ export function zigbeeOffTemperatureMessage(
 export const ADAPTIVE_TRANSITION_SECONDS = 5;
 
 // The controller updates a lit light about once a minute, and a switch's
-// brightness reaches HomeKit 10 s late, so a temperature that steps is
-// visible; a fade makes the shift gradual.
+// brightness reaches HomeKit 3 s late, so a temperature that steps is visible;
+// a fade makes the shift gradual.
 export function fadeTemperature(
   message: Record<string, unknown>,
 ): Record<string, unknown> {

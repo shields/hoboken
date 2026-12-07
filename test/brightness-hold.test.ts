@@ -13,7 +13,10 @@
 // limitations under the License.
 
 import { describe, expect, test } from "bun:test";
-import { decideBrightnessHold } from "../src/brightness-hold.ts";
+import {
+  BRIGHTNESS_SETTLE_MS,
+  decideBrightnessHold,
+} from "../src/brightness-hold.ts";
 
 const base = {
   brightness: 50,
@@ -21,6 +24,10 @@ const base = {
   held: undefined,
   first: false,
 };
+
+test("a brightness stands for 3 s before it is shown", () => {
+  expect(BRIGHTNESS_SETTLE_MS).toBe(3000);
+});
 
 describe("decideBrightnessHold", () => {
   test("a brightness that HomeKit already shows is applied", () => {

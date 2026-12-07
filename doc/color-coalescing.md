@@ -370,21 +370,23 @@ color, or 2000 ms pass.
 ### Reported brightness is held
 
 A Zigbee2MQTT group reports a brightness that it is passing through and
-corrects it about 5 s later: in a month of reports this happened 246 times,
-each lasting 4.9 to 5.3 s, on turn-on, on turn-off, and on lights that were
-otherwise steady. A group turned on 2.3 s after it was turned off reported
-brightness 126 (50%), then 126 again, then 254 (100%) 5.07 s after the first.
+corrects it when the lights report their own. With Zigbee2MQTT's default of 5 s
+as the minimum interval between a light's `currentLevel` reports, the
+correction came 4.9 to 5.3 s later: in a month of reports taken that way this
+happened 246 times, on turn-on, on turn-off, and on lights that were otherwise
+steady. A group turned on 2.3 s after it was turned off reported brightness 126
+(50%), then 126 again, then 254 (100%) 5.07 s after the first.
 A report can also answer an earlier write after a later one: a slider that
 wrote 58% and then 100% within 300 ms got the report of 58% after the second
 write.
 
 After the steps above have decided which of a report's values are applied, a
 brightness that would change the Brightness characteristic of a Zigbee2MQTT
-light is held until it has stood for 10 s (`BRIGHTNESS_SETTLE_MS`), nearly
-twice the longest correction (`decideBrightnessHold`). The rest of the report
-is applied at once. A brightness set at a switch or by a scene therefore shows
-in HomeKit 10 s late, and so does one that a light reports in place of the one
-that HomeKit wrote.
+light is held until it has stood for 3 s (`BRIGHTNESS_SETTLE_MS`), about twice
+the longest correction at 1 s reporting, 1.4 s (`decideBrightnessHold`; see
+below). The rest of the report is applied at once. A brightness set at a switch
+or by a scene therefore shows in HomeKit 3 s late, and so does one that a light
+reports in place of the one that HomeKit wrote.
 
 - One that equals the characteristic's value is applied, and drops any held
   one.
@@ -401,6 +403,18 @@ characteristic's value, because the device's state lacks a held brightness as
 it lacks an unconfirmed written group. WLED and other devices are not held: a
 WLED light reports brightness 0 while off and its real brightness once on, and
 does not report passing values.
+
+The value depends on the lights reporting `currentLevel` at most 1 s apart. The
+zest rules "Hue level reporting" and "Inovelli dimmer level reporting" in
+[flux-penn](https://github.com/shields/flux-penn)'s
+`apps/penn/zest/base/device-settings.yaml` set that, and zest reapplies them
+hourly, so a re-pair, a firmware update or a Reconfigure that resets the
+reporting is corrected within the hour. On the bedroom group (five Hue lights
+under an Inovelli dimmer) measured on 2026-12-07, a turn-on that passed through
+254, 58, 122 and 147 had every light at 254 within 1.4 s of the first report,
+no passing-through group brightness stood longer than about 0.5 s, and a
+hold-to-dim gave the group a new value every 0.1 to 0.5 s. A light that still
+reports at the 5 s default shows its passing-through brightness after 3 s.
 
 ## Future Work
 

@@ -14,9 +14,10 @@
 
 // How long a brightness that a Zigbee2MQTT light reports must stand before
 // HomeKit shows it. A group reports a brightness that it is passing through and
-// corrects it about 5 s later, so a brightness that has stood for 10 s is the
-// light's own.
-export const BRIGHTNESS_SETTLE_MS = 10000;
+// corrects it as soon as the lights report their own, which is within 1.4 s
+// when they report at most 1 s apart (5 s at Zigbee2MQTT's default interval),
+// so a brightness that has stood for 3 s is the light's own.
+export const BRIGHTNESS_SETTLE_MS = 3000;
 
 export type BrightnessHold =
   // Show the brightness now, and drop any held one.

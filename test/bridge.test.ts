@@ -39,6 +39,7 @@ import type { Config, MQTTCredentials } from "../src/config.ts";
 import { INVALID_MQTT_URL, MALFORMED_MQTT_URLS, SECRET } from "./mqtt-urls.ts";
 import { HeatedBeddingSource } from "../src/heated-bedding-source.ts";
 import { adaptiveLightingController } from "../src/accessories.ts";
+import { BRIGHTNESS_SETTLE_MS } from "../src/brightness-hold.ts";
 import { colorTempToHueSaturation } from "../src/convert.ts";
 import {
   DAILY_CURVE,
@@ -2304,7 +2305,7 @@ describe("startBridge", () => {
 
         report({ state: "ON", brightness: 203 });
         expect(await brightness.handleGetRequest()).toBe(60);
-        jest.advanceTimersByTime(10000);
+        jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
         expect(await brightness.handleGetRequest()).toBe(80);
 
         brightness.setValue(40);
@@ -2358,7 +2359,7 @@ describe("startBridge", () => {
         expect(brightness.value).toBe(60);
         jest.advanceTimersByTime(2000);
         expect(brightness.value).toBe(60);
-        jest.advanceTimersByTime(8000);
+        jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 2000);
         expect(brightness.value).toBe(50);
         await shutdown();
       } finally {
@@ -4966,7 +4967,7 @@ describe("Adaptive Lighting", () => {
     await flush();
     expect(sent()).toEqual([{ state: "ON", color_temp: 395 }]);
     report({ ...ON, brightness: 254, color_temp: 395 });
-    jest.advanceTimersByTime(9999);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 1);
     await flush();
     expect(sent()).toEqual([{ state: "ON", color_temp: 395 }]);
     jest.advanceTimersByTime(1);
@@ -4995,7 +4996,7 @@ describe("Adaptive Lighting", () => {
       fade(370),
     ]);
     report({ ...ON, brightness: 203, color_temp: 370 });
-    jest.advanceTimersByTime(9999);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 1);
     await flush();
     expect(sent().slice(3)).toEqual([]);
     jest.advanceTimersByTime(1);
@@ -5128,7 +5129,7 @@ describe("Adaptive Lighting", () => {
       expect(characteristic(Characteristic.Brightness).value).toBe(60);
       expect(characteristic(Characteristic.On).value).toBe(true);
     }
-    jest.advanceTimersByTime(10000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
     expect(sent()).toEqual([
       { state: "ON", brightness: 152, color_temp: 350, transition: 1 },
       { color_temp: 370 },
@@ -5311,7 +5312,7 @@ describe("Adaptive Lighting", () => {
     expect(sent()).toHaveLength(2);
 
     report({ ...ON, brightness: 25, color_temp: 370 });
-    jest.advanceTimersByTime(10000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
     await flush();
     for (let minute = 0; minute < 3; minute++) {
       report({ ...ON, brightness: 25, color_temp: 370 });
@@ -5437,7 +5438,7 @@ describe("Adaptive Lighting", () => {
     expect(sent()).toEqual([fade(395)]);
 
     report({ ...ON, brightness: 254, color_temp: 395 });
-    jest.advanceTimersByTime(9999);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 1);
     await flush();
     expect(sent()).toEqual([fade(395)]);
     jest.advanceTimersByTime(1);
@@ -5510,7 +5511,7 @@ describe("Adaptive Lighting", () => {
       });
     }
 
-    jest.advanceTimersByTime(10000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
     await flush();
     expect(sent()).toEqual([fade(350)]);
     const color = colorTempToHueSaturation(350);
@@ -5841,9 +5842,9 @@ describe("Adaptive Lighting", () => {
     report({ ...ON, color_temp: 350 });
     jest.advanceTimersByTime(14);
     report({ ...ON, brightness: 31, color_temp: 350 });
-    jest.advanceTimersByTime(5200);
+    jest.advanceTimersByTime(1400);
     report({ ...ON, color_temp: 350 });
-    jest.advanceTimersByTime(10000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
     await flush();
     expect(sent()).toEqual([]);
     expect(logged('Adaptive Lighting for "Lamp": ')).toEqual([]);
@@ -5863,9 +5864,9 @@ describe("Adaptive Lighting", () => {
     report({ ...ON, color_temp: 350 });
     jest.advanceTimersByTime(14);
     report({ ...ON, brightness: 31, color_temp: 350 });
-    jest.advanceTimersByTime(5200);
+    jest.advanceTimersByTime(1400);
     report({ ...ON, color_temp: 350 });
-    jest.advanceTimersByTime(10000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
     await flush();
     expect(sent()).toEqual([{ color_temp: 350 }]);
     expect(logged('Adaptive Lighting for "Lamp": ')).toEqual([
@@ -5968,7 +5969,7 @@ describe("Adaptive Lighting", () => {
     await shutdown();
   });
 
-  test("a brightness that a switch sets and leaves is shown after 10 s, with the temperature for it", async () => {
+  test("a brightness that a switch sets and leaves is shown after 3 s, with the temperature for it", async () => {
     jest.useFakeTimers();
     const { report, sent, start, characteristic, shutdown } = await startLamp();
     report({ ...ON, color_temp: 350 });
@@ -5977,7 +5978,7 @@ describe("Adaptive Lighting", () => {
     expect(sent()).toEqual([]);
 
     report({ ...ON, brightness: 127, color_temp: 350 });
-    jest.advanceTimersByTime(9999);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 1);
     await flush();
     expect(sent()).toEqual([]);
     expect(characteristic(Characteristic.Brightness).value).toBe(100);
@@ -5996,9 +5997,9 @@ describe("Adaptive Lighting", () => {
     await flush();
 
     report({ ...ON, brightness: 127, color_temp: 350 });
-    jest.advanceTimersByTime(6000);
+    jest.advanceTimersByTime(2000);
     report({ ...ON, brightness: 203, color_temp: 350 });
-    jest.advanceTimersByTime(9999);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 1);
     await flush();
     expect(sent()).toEqual([]);
     expect(characteristic(Characteristic.Brightness).value).toBe(100);
@@ -6016,9 +6017,9 @@ describe("Adaptive Lighting", () => {
     await start();
     await flush();
     report({ ...ON, brightness: 127, color_temp: 350 });
-    jest.advanceTimersByTime(6000);
+    jest.advanceTimersByTime(2000);
     report({ ...ON, brightness: 127, color_temp: 350, last_seen: 1 });
-    jest.advanceTimersByTime(3999);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 2000 - 1);
     await flush();
     expect(sent()).toEqual([]);
     expect(characteristic(Characteristic.Brightness).value).toBe(100);
@@ -6036,10 +6037,10 @@ describe("Adaptive Lighting", () => {
     await start();
     await flush();
     report({ ...ON, brightness: 127, color_temp: 350 });
-    jest.advanceTimersByTime(5200);
+    jest.advanceTimersByTime(1400);
     report({ ...ON, color_temp: 350 });
     expect(characteristic(Characteristic.Brightness).value).toBe(100);
-    jest.advanceTimersByTime(10000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
     await flush();
     expect(characteristic(Characteristic.Brightness).value).toBe(100);
     expect(sent()).toEqual([]);
@@ -6063,7 +6064,7 @@ describe("Adaptive Lighting", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(sent()).toEqual([{ brightness: 50, transition: 1 }, fade(390)]);
     report({ ...ON, brightness: 50, color_temp: 390 });
-    jest.advanceTimersByTime(10000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
     await flush();
     expect(sent()).toHaveLength(2);
     expect(characteristic(Characteristic.Brightness).value).toBe(20);
@@ -6087,7 +6088,7 @@ describe("Adaptive Lighting", () => {
       color_temp: 500,
     });
     expect(controller.isAdaptiveLightingActive()).toBe(false);
-    jest.advanceTimersByTime(9000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 1000);
     await flush();
     expect(characteristic(Characteristic.Brightness).value).toBe(50);
     expect(sent()).toEqual([]);
@@ -6130,7 +6131,7 @@ describe("Adaptive Lighting", () => {
     characteristic(Characteristic.On).setValue(true);
     await flush();
     expect(sent()).toEqual([{ state: "ON" }]);
-    jest.advanceTimersByTime(9000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 1000);
     await flush();
     expect(sent()).toEqual([{ state: "ON" }, fade(375)]);
     await shutdown();
@@ -6149,7 +6150,7 @@ describe("Adaptive Lighting", () => {
     await flush();
     expect(controller.isAdaptiveLightingActive()).toBe(false);
     const written = sent().length;
-    jest.advanceTimersByTime(10000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
     await flush();
     expect(sent()).toHaveLength(written);
     await shutdown();
@@ -6165,7 +6166,7 @@ describe("Adaptive Lighting", () => {
     expect(jest.getTimerCount()).toBeGreaterThan(0);
     await shutdown();
     const timers = jest.getTimerCount();
-    jest.advanceTimersByTime(10000);
+    jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
     await flush();
     expect(sent()).toEqual([]);
     expect(characteristic(Characteristic.Brightness).value).toBe(100);
@@ -7120,7 +7121,7 @@ describe("Adaptive Lighting", () => {
       return read;
     };
 
-    test("a group that turns off and on again within 5 s shows the brightness it passes through at neither", async () => {
+    test("a group that turns off and on again within 1.4 s shows the brightness it passes through at neither", async () => {
       jest.useFakeTimers();
       const { report, sent, start, characteristic, shutdown } =
         await startLamp();
@@ -7132,14 +7133,14 @@ describe("Adaptive Lighting", () => {
       await flush();
       const steps: [number, Record<string, unknown>][] = [
         [0, { ...ON, brightness: 126, color_temp: 350 }],
-        [400, { ...ON, state: "OFF", brightness: 126, color_temp: 350 }],
+        [200, { ...ON, state: "OFF", brightness: 126, color_temp: 350 }],
       ];
       for (const [after, state] of steps) {
         jest.advanceTimersByTime(after);
         report(state);
         expect(await shown(characteristic)).toBe(100);
       }
-      jest.advanceTimersByTime(2300);
+      jest.advanceTimersByTime(500);
       characteristic(Characteristic.On).setValue(true);
       await flush();
       for (const [after, state] of [
@@ -7150,7 +7151,7 @@ describe("Adaptive Lighting", () => {
         report(state);
         expect(await shown(characteristic)).toBe(100);
       }
-      jest.advanceTimersByTime(5070 - 400 - 2300 - 30);
+      jest.advanceTimersByTime(1400 - 200 - 500 - 30);
       report({ ...ON, color_temp: 350 });
       expect(await shown(characteristic)).toBe(100);
       expect(characteristic(Characteristic.On).value).toBe(true);
@@ -7174,7 +7175,7 @@ describe("Adaptive Lighting", () => {
 
       report({ ...ON, brightness: 144, color_temp: 350 });
       expect(await shown(characteristic)).toBe(100);
-      jest.advanceTimersByTime(5200);
+      jest.advanceTimersByTime(1400);
       report({ ...ON, color_temp: 350 });
       jest.advanceTimersByTime(20000);
       await flush();
@@ -7190,7 +7191,7 @@ describe("Adaptive Lighting", () => {
       report(ON);
       report({ ...ON, brightness: 127 });
       expect(await shown(characteristic)).toBe(100);
-      jest.advanceTimersByTime(9999);
+      jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 1);
       expect(await shown(characteristic)).toBe(100);
       jest.advanceTimersByTime(1);
       expect(await shown(characteristic)).toBe(50);
@@ -7217,7 +7218,7 @@ describe("Adaptive Lighting", () => {
       await new Promise((resolve) => setImmediate(resolve));
       report({ ...ON, brightness: 200 });
       expect(characteristic(Characteristic.Brightness).value).toBe(20);
-      jest.advanceTimersByTime(10000);
+      jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
       expect(characteristic(Characteristic.Brightness).value).toBe(79);
       await shutdown();
     });
@@ -7239,7 +7240,7 @@ describe("Adaptive Lighting", () => {
       expect(await shown(characteristic)).toBe(100);
       report({ ...ON, brightness: 254 });
       expect(await shown(characteristic)).toBe(100);
-      jest.advanceTimersByTime(10000);
+      jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
       expect(await shown(characteristic)).toBe(100);
       await shutdown();
     });
@@ -7257,9 +7258,9 @@ describe("Adaptive Lighting", () => {
       const { report, characteristic, shutdown } = await startLamp();
       report(ON);
       report({ ...ON, brightness: 127 });
-      jest.advanceTimersByTime(6000);
+      jest.advanceTimersByTime(2000);
       report({ state: "ON", last_seen: 1 });
-      jest.advanceTimersByTime(4000);
+      jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 2000);
       expect(characteristic(Characteristic.Brightness).value).toBe(50);
       await shutdown();
     });
@@ -7279,7 +7280,7 @@ describe("Adaptive Lighting", () => {
       report({ ...ON, brightness: 50 });
       expect(characteristic(Characteristic.Brightness).value).toBe(20);
       report({ ...ON, brightness: 127 });
-      jest.advanceTimersByTime(10000);
+      jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
       expect(characteristic(Characteristic.Brightness).value).toBe(50);
       await shutdown();
     });
@@ -7289,7 +7290,7 @@ describe("Adaptive Lighting", () => {
       const { report, characteristic, shutdown } = await startLamp();
       report(ON);
       report({ ...ON, brightness: 127 });
-      jest.advanceTimersByTime(9000);
+      jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS - 1000);
       process.nextTick(() => {
         void characteristic(Characteristic.Brightness).handleSetRequest(
           20,
@@ -7319,7 +7320,7 @@ describe("Adaptive Lighting", () => {
       };
       report(ON);
       report({ ...ON, brightness: 127 });
-      jest.advanceTimersByTime(10000);
+      jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
       for (const type of [
         Characteristic.Hue,
         Characteristic.Saturation,
@@ -7378,7 +7379,7 @@ describe("Adaptive Lighting", () => {
       report({ ...ON, brightness: 127 });
       expect(characteristic(Characteristic.Brightness).value).toBe(100);
       expect(await shown(characteristic)).toBe(100);
-      jest.advanceTimersByTime(10000);
+      jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
       report({ ...ON, brightness: 127, last_seen: 1 });
       expect(await shown(characteristic)).toBe(50);
       await shutdown();
