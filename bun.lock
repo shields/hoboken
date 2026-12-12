@@ -17,7 +17,7 @@
         "@types/node": "26.6.11",
         "@types/pngjs": "6.0.5",
         "@typescript/native": "npm:typescript@7.0.2",
-        "aedes": "1.2.0",
+        "aedes": "1.3.0",
         "eslint": "10.16.0",
         "eslint-config-prettier": "10.2.0",
         "eslint-plugin-unicorn": "80.0.0",
@@ -543,7 +543,7 @@
 
     "ae-cvss-calculator": ["ae-cvss-calculator@1.0.13", "", {}, "sha512-QnPO1O5gZ/1NM+X4fbfqN/y5rImEZ8CSkbSk7Arv4RrmxPzxLXr9RSLmsQJykDtXFUXn9wHLxC0/fe/pO78t3w=="],
 
-    "aedes": ["aedes@1.2.0", "", { "dependencies": { "aedes-packet": "^4.0.1", "aedes-persistence": "^11.0.0", "mqemitter": "^7.1.0", "mqtt-packet": "^9.0.2" }, "peerDependencies": { "aedes-persistence-level": "^9.1.2", "aedes-persistence-mongodb": "^9.3.1", "aedes-persistence-redis": "^11.2.1" }, "optionalPeers": ["aedes-persistence-level", "aedes-persistence-mongodb", "aedes-persistence-redis"] }, "sha512-fCgK7TzmP2zGYS2iI/RE1tjHAIIqq5MjeOx3bicd89aTWTac+wiaywwIWhQQK6CXS+ml7ssGz8NntKYL5jPaZA=="],
+    "aedes": ["aedes@1.3.0", "", { "dependencies": { "aedes-packet": "^4.0.1", "aedes-persistence": "^11.0.0", "mqemitter": "^7.1.0", "mqtt-packet": "^9.0.2" }, "peerDependencies": { "aedes-persistence-level": "^9.1.2", "aedes-persistence-mongodb": "^9.3.1", "aedes-persistence-redis": "^11.2.1" }, "optionalPeers": ["aedes-persistence-level", "aedes-persistence-mongodb", "aedes-persistence-redis"] }, "sha512-+2n9ZmRzZJNkIjb5O37jE40G+RLwQmesapPKsZ28cdHnWuojst/YHxDlo7SDVlpF/BK+OF4M7WZ+yWRHb+Ep3w=="],
 
     "aedes-packet": ["aedes-packet@4.0.1", "", { "dependencies": { "mqtt-packet": "^9.0.0" } }, "sha512-PLjKJElXEYB66RzHhJCw0SrRLfSmGRbbg2mtO5t/6FAbFp8vC0cG5ErhvPvfa9iKBrKZwoluWLgn8doBU8sRAw=="],
 
