@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-PRETTIER = bunx --no-install prettier --no-error-on-unmatched-pattern
-FORMAT_PATHS = "**/*.ts" "**/*.md" "**/*.json" "**/*.json5" "**/*.yaml" "**/*.yml" "**/*.toml"
 NODE ?= node
 TEST_BROKER_VERSION = v2.1.4
 TEST_BROKER_REVISION = d69b6b757d05857fc54fd3c12628f22cf4b1540d
@@ -29,13 +27,13 @@ setup:
 
 fmt:
 	bun run eslint --fix .
-	$(PRETTIER) --write $(FORMAT_PATHS)
+	bun fmt
 
 lint: actions-lock-verify-local
-	bun run tsc
+	bun check
 	bun run eslint .
 	RENOVATE_X_IGNORE_RE2=true bun run --bun --no-install renovate-config-validator --strict
-	$(PRETTIER) --check $(FORMAT_PATHS)
+	bun fmt --check
 
 test:
 	bun test --coverage

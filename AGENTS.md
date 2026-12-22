@@ -21,8 +21,8 @@ describe behavior there, not here.
 
 ```sh
 make setup              # Frozen install; Lefthook pre-commit hook (make lint)
-make fmt                # ESLint fixes and Prettier
-make lint               # Workflow locks, tsc, ESLint, Renovate config, Prettier
+make fmt                # ESLint fixes and bun fmt
+make lint               # Workflow locks, bun check, ESLint, Renovate config, bun fmt
 make test               # Unit tests with coverage (Bun)
 make test-integration   # Round trips through a real broker (Node.js); see README
 make test-screenshot    # Full suite and status page golden file (Docker)
@@ -37,9 +37,10 @@ make demo               # Serve the status page with sample data
   integration tests run on Node.js, which strips types, so TypeScript syntax
   must be erasable.
 - Follow the [shared TypeScript guide](https://github.com/shields/right-answers/blob/main/typescript.md).
-  Keep its side-by-side aliases (`@typescript/native` for TypeScript 7's `tsc`,
-  `typescript` for the TypeScript 6 API that typescript-eslint needs) until
-  typescript-eslint supports the native compiler's API.
+  `bun check` type-checks with the TypeScript 7 compiler that Bun bundles, and
+  `bun fmt` formats. Keep the `typescript` alias for the TypeScript 6 API that
+  typescript-eslint needs until it supports the native compiler's API. Keep
+  `prettier` and `prettier-plugin-toml`: `bun fmt` hands TOML files to them.
 - `test/toolchain.test.ts` ties `packageManager`, `playwright`, and the
   `@types/node` major in package.json to the image tags in the Dockerfiles and
   `node-version` in `build.yml`. Renovate holds the Playwright npm release for
