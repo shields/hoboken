@@ -40,7 +40,9 @@ make demo               # Serve the status page with sample data
   `bun check` type-checks with the TypeScript 7 compiler that Bun bundles, and
   `bun fmt` formats. Keep the `typescript` alias for the TypeScript 6 API that
   typescript-eslint needs until it supports the native compiler's API. Keep
-  `prettier` and `prettier-plugin-toml`: `bun fmt` hands TOML files to them.
+  `--no-config` on `bun fmt` in the Makefile: a Prettier config file, in the
+  repository or in any directory above it, changes the style and stops
+  `bun fmt` formatting TOML.
 - `test/toolchain.test.ts` ties `packageManager`, `playwright`, and the
   `@types/node` major in package.json to the image tags in the Dockerfiles and
   `node-version` in `build.yml`. Renovate holds the Playwright npm release for

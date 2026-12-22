@@ -471,7 +471,7 @@ Prerequisites:
 
 ```sh
 make setup   # Install dependencies and the pre-commit hook
-make lint    # Type checking, ESLint, Renovate config validation, Prettier
+make lint    # Type checking, ESLint, Renovate config validation, bun fmt
 make test    # Run tests with coverage
 make run     # Run with Node.js
 ```

@@ -27,13 +27,13 @@ setup:
 
 fmt:
 	bun run eslint --fix .
-	bun fmt
+	bun fmt --no-config
 
 lint: actions-lock-verify-local
 	bun check
 	bun run eslint .
 	RENOVATE_X_IGNORE_RE2=true bun run --bun --no-install renovate-config-validator --strict
-	bun fmt --check
+	bun fmt --no-config --check
 
 test:
 	bun test --coverage
