@@ -32,6 +32,9 @@ jobs:
         uses: oven-sh/setup-bun@v2.2.0
         with:
           bun-version-file: package.json
+          # setup-bun otherwise saves its bun binary to the Actions cache at job
+          # end, after other steps could have replaced it.
+          no-cache: true
 
       # The runner image's default Node can change. The integration test must run
       # on the Node major the production image ships, and make setup installs

@@ -43,8 +43,22 @@ make demo               # Serve the status page with sample data
   `--no-config` on `bun fmt` in the Makefile: a Prettier config file, in the
   repository or in any directory above it, changes the style and stops
   `bun fmt` formatting TOML.
-- `test/toolchain.test.ts` ties `packageManager`, `playwright`, and the
-  `@types/node` major in package.json to the image tags in the Dockerfiles and
+- package.json pins Bun as the `optionalDependencies` `@oven/bun-darwin-aarch64`,
+  `@oven/bun-linux-aarch64` and `@oven/bun-linux-x64`, which `make` installs and
+  runs as `$(BUN)` (see the Makefile's comment), and as `packageManager`, which
+  CI's `setup-bun` reads to install the Bun that runs the first `bun install`.
+  The Makefile's `bun-install` target runs `bun install --frozen-lockfile` on
+  every make and changes nothing when the install is current. Before installing,
+  it checks that `packageManager` equals this platform's `@oven/bun-*` entry. It
+  takes the version to check after the install from that entry and runs the
+  install with a Bun from outside `node_modules` unless this machine's build is
+  the pinned version. A build whose binary does not run fails the check with a
+  message to remove its `package.json` and run make again, and to run
+  `bun pm cache rm` if that fails.
+  Never add the `bun` package itself: its install script is ignored here and
+  `node_modules/.bin/bun` becomes a stub that every package.json script hits.
+- `test/toolchain.test.ts` ties the Bun packages, `packageManager`, `playwright`,
+  and the `@types/node` major in package.json to the image tags in the Dockerfiles and
   `node-version` in `build.yml`. Renovate holds the Playwright npm release for
   3 days but not the image, so the image's PR is red until the npm release
   joins its branch.

@@ -31,5 +31,10 @@
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.76.0"
   },
-  "trustedDependencies": []
+  "trustedDependencies": [],
+  "optionalDependencies": {
+    "@oven/bun-darwin-aarch64": "1.5.0",
+    "@oven/bun-linux-aarch64": "1.5.0",
+    "@oven/bun-linux-x64": "1.5.0"
+  }
 }

@@ -19,7 +19,7 @@ FROM --platform=$BUILDPLATFORM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801
 ARG GIT_VERSION=unknown
 WORKDIR /app
 COPY package.json bun.lock ./
-RUN bun install --frozen-lockfile --production
+RUN bun install --frozen-lockfile --production --omit=optional
 RUN printf '%s' "${GIT_VERSION}" > VERSION
 
 # Node runs .ts files directly (built-in type stripping, stable since 24.12)

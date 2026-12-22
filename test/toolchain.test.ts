@@ -38,15 +38,31 @@ const ciNodeMajor = async () =>
   )?.[1];
 
 test("package.json and both Dockerfiles pin the same Bun release", async () => {
-  const { packageManager } = (await repoFile("package.json").json()) as {
-    packageManager?: unknown;
+  const { optionalDependencies, packageManager } = (await repoFile(
+    "package.json",
+  ).json()) as {
+    optionalDependencies?: Record<string, string>;
+    packageManager?: string;
   };
-  expect(packageManager).toMatch(/^bun@\S+$/);
-  const version = (packageManager as string).slice("bun@".length);
+  const version = optionalDependencies?.["@oven/bun-darwin-aarch64"];
+  expect(version).toMatch(/^\d+\.\d+\.\d+$/);
   expect({
+    "@oven/bun-darwin-aarch64":
+      optionalDependencies?.["@oven/bun-darwin-aarch64"],
+    "@oven/bun-linux-aarch64":
+      optionalDependencies?.["@oven/bun-linux-aarch64"],
+    "@oven/bun-linux-x64": optionalDependencies?.["@oven/bun-linux-x64"],
+    packageManager,
     Dockerfile: await dockerBunTag("Dockerfile"),
     "Dockerfile.playwright": await dockerBunTag("Dockerfile.playwright"),
-  }).toEqual({ Dockerfile: version, "Dockerfile.playwright": version });
+  }).toEqual({
+    "@oven/bun-darwin-aarch64": version,
+    "@oven/bun-linux-aarch64": version,
+    "@oven/bun-linux-x64": version,
+    packageManager: `bun@${String(version)}`,
+    Dockerfile: version,
+    "Dockerfile.playwright": version,
+  });
 });
 
 test("package.json and Dockerfile.playwright pin the same Playwright release", async () => {
