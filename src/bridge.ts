@@ -92,6 +92,7 @@ import {
 } from "./write-confirmation.ts";
 import {
   adaptiveLightingController,
+  adaptiveLightingState,
   createFanAccessory,
   createLightAccessory,
   createSceneAccessory,
@@ -114,6 +115,7 @@ import {
 import { type Availability, parseAvailability } from "./availability.ts";
 import { createMetrics, startMetricsServer } from "./metrics.ts";
 import type {
+  AdaptiveLightingStatus,
   HapConnection,
   HeatedBeddingZoneStatus,
   Metrics,
@@ -151,6 +153,7 @@ export function buildStatusData(
   curtains?: CurtainSource,
   vacuumReports: ReadonlyMap<string, string> = new Map(),
   availability: ReadonlyMap<string, Availability> = new Map(),
+  adaptiveStatus?: (topic: string) => AdaptiveLightingStatus | undefined,
 ): StatusData {
   return {
     mqtt,
@@ -158,13 +161,17 @@ export function buildStatusData(
     bridge: { name: config.bridge.name, version },
     devices: config.devices.map((d) => {
       const reported = availability.get(d.topic);
+      const adaptiveLighting = adaptiveStatus?.(d.topic);
       return {
         name: d.name,
         topic: d.topic,
         type: d.type,
         capabilities: [...d.capabilities],
         ...(d.scenes ? { scenes: d.scenes } : {}),
-        ...(d.whiteChannels ? { light: d } : {}),
+        ...(d.whiteChannels || d.whiteColorTemp !== undefined
+          ? { light: d }
+          : {}),
+        ...(adaptiveLighting ? { adaptiveLighting } : {}),
         state: stateCache.get(d.topic) ?? null,
         ...(reported ? { availability: reported } : {}),
       };
@@ -261,7 +268,10 @@ export async function startBridge(
   checkCredentials(config.mqtt, credentials);
   assertMQTTURL(config.mqtt.url);
   const stateCache = new Map<string, RawState>();
-  const adaptiveTemperatures = new Map<string, number>();
+  const adaptiveTemperatures = new Map<
+    string,
+    { temperature: number; at: number }
+  >();
   const adaptiveRequests = new Map<string, AdaptiveRequest>();
   const offTemperatures = new Map<string, number>();
   const unconfirmedWrites = new Map<string, Unconfirmed>();
@@ -332,6 +342,18 @@ export async function startBridge(
 
   let metrics: Metrics | undefined;
   let metricsServer: MetricsServer | undefined;
+  let adaptiveUpdatePending = false;
+  // The controller announces a schedule before it sets its first temperature,
+  // so a snapshot taken in the same tick can show the wrong target.
+  function notifyAdaptiveChange(): void {
+    if (!metricsServer || adaptiveUpdatePending) return;
+    adaptiveUpdatePending = true;
+    setImmediate(() => {
+      adaptiveUpdatePending = false;
+      metricsServer?.notifyStateChange();
+    });
+  }
+
   let metricsRegister: Registry | undefined;
   const hapConnections = new Map<EventEmitter, HapConnection>();
   if (config.metrics) {
@@ -523,6 +545,8 @@ export async function startBridge(
     );
     setUnconfirmed(topic, pending);
     const entry = accessoryMap.get(topic);
+    if (entry && adaptiveLightingController(entry.accessory))
+      notifyAdaptiveChange();
     const raw = stateCache.get(topic);
     if (!entry || !raw) return;
     const values = groupValues(
@@ -579,6 +603,7 @@ export async function startBridge(
     const timer = setTimeout(() => {
       heldBrightness.delete(topic);
       applyToHomeKit(entry, { brightness }, true);
+      if (adaptiveLightingController(entry.accessory)) notifyAdaptiveChange();
     }, BRIGHTNESS_SETTLE_MS);
     timer.unref();
     heldBrightness.set(topic, { brightness, timer });
@@ -616,7 +641,7 @@ export async function startBridge(
 
   function publishRememberedTemperature(entry: AccessoryEntry): void {
     const topic = entry.device.topic;
-    const temperature = adaptiveTemperatures.get(topic);
+    const temperature = adaptiveTemperatures.get(topic)?.temperature;
     if (
       temperature === undefined ||
       adaptiveLightingController(
@@ -680,14 +705,11 @@ export async function startBridge(
         adaptive && cachedRaw
           ? protocols[device.type].toHomeKit(cachedRaw, cachedRaw, device)
           : undefined;
-      const white = withAdaptiveWhite(
-        written,
-        adaptiveTemperatures.get(topic),
-        adaptive,
-      );
+      const temperature = adaptiveTemperatures.get(topic)?.temperature;
+      const white = withAdaptiveWhite(written, temperature, adaptive);
       const payload = withAdaptiveTemperature(
         white,
-        adaptiveTemperatures.get(topic),
+        temperature,
         adaptive,
         adaptive ? { ...reported, ...recentlyWritten(topic) } : {},
       );
@@ -732,6 +754,7 @@ export async function startBridge(
         topic,
         recordWrite(unconfirmedWrites.get(topic) ?? {}, payload, Date.now()),
       );
+      if (adaptiveController) notifyAdaptiveChange();
       if (!follow || !entry) return;
       const { homeKit, raw } = follow(converted);
       const cached = stateCache.get(topic);
@@ -794,6 +817,7 @@ export async function startBridge(
         curtains?.source,
         vacuumReports,
         availability,
+        adaptiveStatus,
       );
     metricsServer = startMetricsServer(
       config.metrics.port,
@@ -827,6 +851,22 @@ export async function startBridge(
     acceptsAdaptiveTemperature: (temperature: number) => boolean;
   }
   const accessoryMap = new Map<string, AccessoryEntry>();
+
+  function adaptiveStatus(topic: string): AdaptiveLightingStatus | undefined {
+    const entry = accessoryMap.get(topic);
+    const light = entry && adaptiveLightingState(entry.accessory);
+    if (!entry || !light) return;
+    return {
+      active: light.controller.serialize()?.activeTransition,
+      saved: light.saved,
+      homeKit: shownState(entry),
+      target: adaptiveTemperatures.get(topic),
+      request: adaptiveRequests.get(topic),
+      sentWhileOff: offTemperatures.get(topic),
+      heldBrightness: heldBrightness.get(topic)?.brightness,
+      unconfirmed: unconfirmedWrites.get(topic),
+    };
+  }
 
   function disableAdaptiveLighting(
     entry: AccessoryEntry,
@@ -905,8 +945,12 @@ export async function startBridge(
         `Adaptive Lighting for "${device.name}" while off: ${JSON.stringify({ color_temp: temperature })} published to ${z2mSetTopic(device.topic)} as ${message}`,
       );
     };
+    const remember = (temperature: number) => {
+      adaptiveTemperatures.set(device.topic, { temperature, at: Date.now() });
+      notifyAdaptiveChange();
+    };
     const adaptiveTemperature = (temperature: number) => {
-      adaptiveTemperatures.set(device.topic, temperature);
+      remember(temperature);
       const accepted = acceptsAdaptiveTemperature(temperature);
       publishTemperatureWhileOff(temperature);
       return accepted;
@@ -930,9 +974,7 @@ export async function startBridge(
             `Adaptive Lighting schedule for "${device.name}" from the home hub`,
           );
       },
-      remember: (temperature) => {
-        adaptiveTemperatures.set(device.topic, temperature);
-      },
+      remember,
       restored: () => {
         log.log(`Adaptive Lighting restored for "${device.name}"`);
       },
@@ -966,6 +1008,14 @@ export async function startBridge(
       acceptsAdaptiveTemperature,
     };
     accessoryMap.set(device.topic, entry);
+    if (metricsServer && adaptiveLightingController(accessory)) {
+      accessory
+        .getService(Service.Lightbulb)
+        ?.getCharacteristic(
+          Characteristic.CharacteristicValueActiveTransitionCount,
+        )
+        .on("change", notifyAdaptiveChange);
+    }
     switch (device.type) {
       case "z2m":
         availabilityTopics.set(`${device.topic}/availability`, entry);
@@ -1200,13 +1250,15 @@ export async function startBridge(
     const previousRaw = stateCache.get(deviceTopic);
     const merged = { ...previousRaw, ...rawPartial };
     stateCache.set(deviceTopic, merged);
-    updateMetrics();
     const pendingTimer = pendingGetTimers.get(deviceTopic);
     if (pendingTimer !== undefined) {
       clearTimeout(pendingTimer);
       pendingGetTimers.delete(deviceTopic);
     }
-    if (isOffline(deviceTopic)) return;
+    if (isOffline(deviceTopic)) {
+      updateMetrics();
+      return;
+    }
 
     const protocol = protocols[entry.device.type];
     const before = unconfirmedWrites.get(deviceTopic) ?? {};
@@ -1225,6 +1277,7 @@ export async function startBridge(
       withHeldBrightness(entry, applied, previous?.brightness === undefined),
       !awaited.includes("power") && !awaited.includes("brightness"),
     );
+    updateMetrics();
   }
 
   mqttClient?.on("message", (topic, payload) => {

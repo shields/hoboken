@@ -22,8 +22,8 @@ import {
   writeUInt32,
   writeVariableUIntLE,
 } from "@homebridge/hap-nodejs";
+import { DAY, isDailyLoop, type Knot, knots } from "./adaptive-lighting.ts";
 
-const DAY = 86_400_000;
 const HAP_EPOCH = Date.UTC(2001, 0, 1);
 
 // The last schedule that the home hub sent a light, and the start of the
@@ -32,12 +32,6 @@ const HAP_EPOCH = Date.UTC(2001, 0, 1);
 export interface SavedSchedule {
   schedule: ActiveAdaptiveLightingTransition;
   restored?: string;
-}
-
-interface Knot {
-  time: number;
-  temperature: number;
-  factor: number;
 }
 
 function isCount(value: unknown, max = Number.MAX_SAFE_INTEGER): boolean {
@@ -97,26 +91,6 @@ export function parseSavedSchedule(value: unknown): SavedSchedule | undefined {
   };
 }
 
-// The curve as points in time from its start. A hold is a pair of equal
-// points; the hold of the last entry is past the curve's end.
-function knots(curve: AdaptiveLightingTransitionCurveEntry[]): Knot[] {
-  const result: Knot[] = [];
-  let time = 0;
-  for (const [i, entry] of curve.entries()) {
-    time += entry.transitionTime;
-    const knot = {
-      temperature: entry.temperature,
-      factor: entry.brightnessAdjustmentFactor,
-    };
-    result.push({ time, ...knot });
-    if (entry.duration && i < curve.length - 1) {
-      time += entry.duration;
-      result.push({ time, ...knot });
-    }
-  }
-  return result;
-}
-
 function at(points: Knot[], time: number): Knot {
   const after = points.findIndex((p) => p.time > time);
   const [a, b] = points.slice(after - 1, after + 1) as [Knot, Knot];
@@ -126,22 +100,6 @@ function at(points: Knot[], time: number): Knot {
     temperature: a.temperature + (b.temperature - a.temperature) * share,
     factor: a.factor + (b.factor - a.factor) * share,
   };
-}
-
-// The home hub's schedule wraps around to the point it started from after a
-// day, and is the same every day by the local clock, so it can be started over
-// at any point.
-function isDailyLoop(points: Knot[]): boolean {
-  const first = points[0];
-  const last = points.at(-1);
-  return (
-    first !== undefined &&
-    last !== undefined &&
-    first.time === 0 &&
-    last.time === DAY &&
-    first.temperature === last.temperature &&
-    first.factor === last.factor
-  );
 }
 
 function rotated(points: Knot[], elapsed: number): Knot[] {

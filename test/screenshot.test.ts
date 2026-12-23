@@ -16,8 +16,12 @@ import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import pixelmatch from "pixelmatch";
+import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { Registry } from "prom-client";
 import { captureStatusPage } from "../demo/capture.ts";
+import { fixtureData } from "../demo/fixture.ts";
+import { startMetricsServer } from "../src/metrics.ts";
 
 const GOLDEN_FILE = "demo/status-page.png";
 
@@ -25,6 +29,83 @@ const GOLDEN_FILE = "demo/status-page.png";
 describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
   "screenshot golden file",
   () => {
+    test("the schedule fits a phone and its details stay open across live updates", async () => {
+      const data = structuredClone(fixtureData);
+      const browser = await chromium.launch({ args: ["--no-sandbox"] });
+      const ms = startMetricsServer(0, new Registry(), "127.0.0.1", () => data);
+      try {
+        const page = await browser.newPage({
+          viewport: { width: 375, height: 800 },
+          timezoneId: "America/Los_Angeles",
+          locale: "en-US",
+        });
+        await page.clock.setFixedTime(new Date("2030-01-01T03:30:00Z"));
+        const addr = ms.server.address();
+        if (!addr || typeof addr === "string")
+          throw new Error("No metrics port");
+        await page.goto(`http://127.0.0.1:${String(addr.port)}/`);
+        await page.waitForFunction("src.readyState === EventSource.OPEN");
+        const panel = page.locator(".lighting");
+        await panel.locator("summary", { hasText: "Living Room" }).click();
+        expect(
+          await panel.evaluate((el) => el.scrollWidth <= el.clientWidth),
+        ).toBe(true);
+        expect(await panel.locator("svg").count()).toBe(1);
+        expect(
+          await panel
+            .locator(".schedule")
+            .evaluate((el) => getComputedStyle(el).fontFamily),
+        ).not.toContain("monospace");
+        expect(await panel.locator(".schedule-range").textContent()).toBe(
+          "2026-11-25 08:00:00 → 2026-11-26 08:00:00 UTC",
+        );
+        expect(await panel.locator(".times span").allTextContents()).toEqual([
+          "08:00",
+          "14:00",
+          "20:00",
+          "02:00",
+          "08:00",
+        ]);
+        expect(await panel.locator(".clock").textContent()).toBe(
+          "Latest 00:00:00 UTC",
+        );
+        expect(await panel.locator(".latest").getAttribute("style")).toContain(
+          "66.66",
+        );
+        expect(await panel.locator(".target").getAttribute("style")).toContain(
+          "66.66",
+        );
+        expect(await panel.locator("time").first().textContent()).toContain(
+          "2026-11-26 00:00:00 UTC",
+        );
+        for (const version of ["transitions", "fallback"]) {
+          if (version === "fallback")
+            await page.evaluate("document.startViewTransition = undefined");
+          data.devices[0]!.adaptiveLighting!.target!.at += 3_600_000;
+          data.bridge.version = version;
+          ms.notifyStateChange();
+          await page.getByText(`Version ${version}`).waitFor();
+          expect(await panel.locator(".clock").textContent()).toBe(
+            version === "transitions"
+              ? "Latest 01:00:00 UTC"
+              : "Latest 02:00:00 UTC",
+          );
+          expect(
+            await panel.locator(".target").getAttribute("style"),
+          ).toContain(version === "transitions" ? "70.83" : "75%");
+          expect(await panel.locator("details[open]").count()).toBe(1);
+          expect(
+            await panel
+              .getByText("Active schedule", { exact: true })
+              .isVisible(),
+          ).toBe(true);
+        }
+      } finally {
+        await browser.close();
+        await ms.close();
+      }
+    }, 30000);
+
     test("matches demo/status-page.png", async () => {
       if (!existsSync(GOLDEN_FILE)) {
         throw new Error(

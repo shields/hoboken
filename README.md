@@ -396,11 +396,11 @@ Opt-in Prometheus metrics via `prom-client`. Add a `metrics` section to
 Default Node.js process metrics (CPU, memory, event loop lag) are also included.
 `k8s/deployment.yaml` has Prometheus scrape annotations to uncomment.
 
-When metrics are enabled, `GET /` serves an HTML status page showing the
-bridge name and version, MQTT
-connection status, the active HAP connection count, and each device with its
-topic, capabilities, scenes, and current state. It loads new data in real time
-using SSE. To preview it with sample data, run `make demo`.
+When metrics are enabled, `GET /` shows the bridge version, MQTT and HAP
+connections, and each device's topic, capabilities, scenes, and state. The
+[Adaptive Lighting panel](doc/adaptive-lighting.md#status-page) plots the
+lights' schedules and targets on one UTC timeline.
+The page updates over SSE. To preview it with sample data, run `make demo`.
 
 ## Deployment
 

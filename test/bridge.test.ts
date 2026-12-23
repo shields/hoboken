@@ -4846,6 +4846,7 @@ describe("buildStatusData", () => {
 
 describe("Adaptive Lighting", () => {
   const TOPIC = "zigbee2mqtt/lamp";
+  const KEY = `hoboken.adaptive-lighting.${uuid.generate(`hoboken:light:${TOPIC}`)}`;
   const controllers: { disableAdaptiveLighting: () => void }[] = [];
   let output: ReturnType<typeof captureConsole>;
 
@@ -4859,6 +4860,7 @@ describe("Adaptive Lighting", () => {
     // HAP-NodeJS erases the persisted transition from a debounced timer.
     if (jest.isFakeTimers()) jest.runOnlyPendingTimers();
     jest.useRealTimers();
+    HAPStorage.storage().removeItemSync(KEY);
     output.restore();
   });
 
@@ -4931,6 +4933,35 @@ describe("Adaptive Lighting", () => {
     color_temp: 300,
   };
   const OFF = { ...ON, state: "OFF" };
+
+  test("the panel lists a tunable white light before its first schedule and omits a switch", async () => {
+    const config = lampConfig();
+    config.devices[0]!.capabilities = ["on_off", "brightness", "color_temp"];
+    config.devices.push({
+      name: "Switch",
+      type: "z2m",
+      topic: "switch",
+      capabilities: ["on_off"],
+    });
+    const lamp = await startLamp({ ...config, metrics: { port: 0 } });
+    try {
+      const page = await (
+        await fetch(`http://127.0.0.1:${String(lamp.metricsPort)}/`)
+      ).text();
+      const panel = page.split('<div class="device">', 1)[0]!;
+      expect(panel).toContain("0 of 1 active");
+      expect(panel).toContain("<b>Lamp</b>");
+      expect(panel).toContain("No schedule");
+      expect(panel).toContain("Siri’s white</dt><dd>Unavailable");
+      expect(panel).not.toContain("Switch");
+      expect(panel).toContain("No schedule to plot");
+      expect(panel).not.toContain("<svg");
+      expect(panel).not.toContain('class="target"');
+      expect(page).toContain("<h2>Switch");
+    } finally {
+      await lamp.shutdown();
+    }
+  });
 
   test("starting it on a light that is on publishes the temperature as Adaptive Lighting's", async () => {
     const { controller, characteristic, report, sent, start, shutdown } =
@@ -6476,7 +6507,6 @@ describe("Adaptive Lighting", () => {
   });
 
   describe("Siri's white", () => {
-    const KEY = `hoboken.adaptive-lighting.${uuid.generate(`hoboken:light:${TOPIC}`)}`;
     const DAILY = { entries: DAILY_CURVE, context: HUB_CONTEXT };
     const BLUE = {
       ...ON,
@@ -6490,10 +6520,6 @@ describe("Adaptive Lighting", () => {
       [Characteristic.Brightness, 100],
       [Characteristic.On, true],
     ];
-
-    afterEach(() => {
-      HAPStorage.storage().removeItemSync(KEY);
-    });
 
     const stored = () => HAPStorage.storage().getItem(KEY) as unknown;
 
@@ -6521,6 +6547,106 @@ describe("Adaptive Lighting", () => {
         );
       return counts;
     }
+
+    test("the status stream follows a hub schedule, stop and restore without a device report", async () => {
+      jest.useFakeTimers();
+      const config = lampConfig();
+      config.devices[0]!.whiteColorTemp = 310;
+      const lamp = await startLamp({ ...config, metrics: { port: 0 } });
+      const events = new AbortController();
+      try {
+        lamp.report(OFF);
+        const next = await openEvents(lamp.metricsPort!, events.signal);
+        const initial = await next();
+        expect(initial).toContain("0 of 1 active");
+        expect(initial).toContain("No schedule to plot");
+        expect(initial).toContain("Light off · 100%");
+        expect(initial).toContain(
+          "3226 K (310 mireds) without a restorable schedule",
+        );
+        await lamp.start({
+          ...DAILY,
+          startMs: Date.now() - 60000,
+          intervalMs: 10000,
+        });
+        const running = await next();
+        expect(running).toContain("1 of 1 active");
+        expect(running).toContain("Home hub");
+        expect(running).toContain("Target</small>2857 K (350 mireds)");
+        expect(running).toContain("Reported</small>3333 K (300 mireds)");
+        expect(running).toContain("Sent while off</dt><dd>2857 K (350 mireds)");
+        expect(running).toContain("Saved hub schedule</dt><dd>Daily loop");
+        expect(running).toContain(HUB_CONTEXT.toString("hex"));
+        expect(running.match(/Transition curve ·/g)).toHaveLength(1);
+        expect(running).toContain('class="target"');
+        jest.advanceTimersByTime(10000);
+        const tick = await next();
+        expect(tick).toContain(
+          `Latest ${new Date(Date.now() - 60000).toISOString().slice(11, 19)} UTC`,
+        );
+        expect(tick).toContain(
+          `Calculated at</dt><dd><time datetime="${new Date().toISOString()}"`,
+        );
+        expect(lamp.sentWhileOff()).toHaveLength(1);
+
+        await hubStopsAdaptiveLighting(lamp.accessory);
+        const stopped = await next();
+        expect(stopped).toContain("0 of 1 active");
+        expect(stopped).toContain("Saved schedule");
+        expect(stopped).toContain("Target</small>—");
+        expect(stopped).toContain("Last target</dt><dd>2857 K (350 mireds)");
+        expect(stopped).not.toContain('class="target"');
+        expect(stopped).toContain("<polyline");
+
+        await request(lamp.characteristic, WHITE);
+        const restored = await next();
+        expect(restored).toContain("1 of 1 active");
+        expect(restored).toContain("Restored ·");
+        expect(restored).toContain("<h4>Active schedule</h4>");
+        expect(restored).toContain("<h4>Saved hub schedule</h4>");
+        expect(restored).toContain(
+          "&quot;overlay&quot;:{&quot;color_temp&quot;:350}",
+        );
+        expect(restored).toContain("Sent while off</dt><dd>—");
+        jest.advanceTimersByTime(2000);
+        expect(await next()).toContain("Unconfirmed writes</dt><dd>{}");
+      } finally {
+        events.abort();
+        await lamp.shutdown();
+      }
+    });
+
+    test("the panel distinguishes held brightness, controller requests and device reports", async () => {
+      jest.useFakeTimers();
+      const lamp = await startLamp({ ...lampConfig(), metrics: { port: 0 } });
+      const events = new AbortController();
+      try {
+        lamp.report(ON);
+        const next = await openEvents(lamp.metricsPort!, events.signal);
+        await next();
+        await lamp.start();
+        expect(await next()).toContain("Target</small>2857 K (350 mireds)");
+        lamp.report({ brightness: 127, color_temp: 320 });
+        const page = await next();
+        expect(page).toContain("Light on · 100%");
+        expect(page).toContain("Held brightness (%)</dt><dd>50");
+        expect(page).toContain("Last request</dt><dd>2857 K (350 mireds)");
+        expect(page).toContain("Reported</small>3125 K (320 mireds)");
+        expect(page).toContain("Saved hub schedule</dt><dd>Cannot restore");
+        expect(page).toContain("Fade while on</dt><dd>5 s");
+        expect(page).toContain("Brightness settling</dt><dd>3000 ms");
+        expect(page).toContain("Write confirmation</dt><dd>2000 ms");
+        await hubStopsAdaptiveLighting(lamp.accessory);
+        expect(await next()).toContain("0 of 1 active");
+        jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
+        const settled = await next();
+        expect(settled).toContain("Light on · 50%");
+        expect(settled).toContain("Held brightness (%)</dt><dd>—");
+      } finally {
+        events.abort();
+        await lamp.shutdown();
+      }
+    });
 
     async function lampWithSchedule() {
       const lamp = await startLamp();
