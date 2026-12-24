@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import type { AdaptiveLightingTransitionCurveEntry } from "@homebridge/hap-nodejs";
 import type { Capability } from "./config.ts";
 import {
   colorTempRange,
@@ -30,6 +31,50 @@ export function hasAdaptiveLighting(device: {
   return (
     device.capabilities.includes("brightness") &&
     device.capabilities.includes("color_temp")
+  );
+}
+
+export const DAY = 86_400_000;
+
+export interface Knot {
+  time: number;
+  temperature: number;
+  factor: number;
+}
+
+// A hold needs two equal points. A hold on the last entry falls past the
+// end of the curve that HomeKit runs.
+export function knots(curve: AdaptiveLightingTransitionCurveEntry[]): Knot[] {
+  const result: Knot[] = [];
+  let time = 0;
+  for (const [i, entry] of curve.entries()) {
+    time += entry.transitionTime;
+    const knot = {
+      temperature: entry.temperature,
+      factor: entry.brightnessAdjustmentFactor,
+    };
+    result.push({ time, ...knot });
+    if (entry.duration && i < curve.length - 1) {
+      time += entry.duration;
+      result.push({ time, ...knot });
+    }
+  }
+  return result;
+}
+
+// The home hub's schedule wraps around to the point it started from after a
+// day, and is the same every day by the local clock, so it can be started over
+// at any point.
+export function isDailyLoop(points: Knot[]): boolean {
+  const first = points[0];
+  const last = points.at(-1);
+  return (
+    first !== undefined &&
+    last !== undefined &&
+    first.time === 0 &&
+    last.time === DAY &&
+    first.temperature === last.temperature &&
+    first.factor === last.factor
   );
 }
 

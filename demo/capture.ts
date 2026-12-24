@@ -35,16 +35,11 @@ export async function captureStatusPage(): Promise<Buffer> {
     const page = await browser.newPage({
       viewport: { width: 800, height: 600 },
       deviceScaleFactor: 2,
+      // The first SSE message starts a view transition over the same HTML.
+      javaScriptEnabled: false,
     });
     await page.goto(`http://127.0.0.1:${String(port)}/`);
-
-    const contentHeight: number = await page.evaluate(
-      "document.documentElement.scrollHeight",
-    );
-    await page.setViewportSize({ width: 800, height: contentHeight });
-    const screenshot = await page.screenshot();
-    await page.close();
-    return Buffer.from(screenshot);
+    return await page.screenshot({ fullPage: true });
   } finally {
     await browser.close();
     await ms.close();

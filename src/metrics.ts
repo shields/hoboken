@@ -16,7 +16,19 @@ import type { vacuumStatus } from "./vacuum-profile.ts";
 import { curtainMotion, type CurtainState } from "./curtain-profile.ts";
 import { createServer } from "node:http";
 import type { Server, ServerResponse } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { Counter, Gauge, Registry, collectDefaultMetrics } from "prom-client";
+import type { ActiveAdaptiveLightingTransition } from "@homebridge/hap-nodejs";
+import {
+  ADAPTIVE_TRANSITION_SECONDS,
+  type AdaptiveRequest,
+  isDailyLoop,
+  knots,
+  showsColor,
+} from "./adaptive-lighting.ts";
+import type { SavedSchedule } from "./adaptive-lighting-restore.ts";
+import { BRIGHTNESS_SETTLE_MS } from "./brightness-hold.ts";
+import { CONFIRMATION_MS, type Unconfirmed } from "./write-confirmation.ts";
 import type { Capability, DeviceType } from "./config.ts";
 import {
   aggregateHeatedBeddingStates,
@@ -25,6 +37,11 @@ import {
 import type { UsableHeatedBeddingState } from "./heated-bedding-source.ts";
 import {
   clampColorTemp,
+  COLOR_TEMP_MAX,
+  COLOR_TEMP_MIN,
+  colorTempRange,
+  DEFAULT_WHITE_COLOR_TEMP,
+  type HomeKitState,
   type WledLight,
   wledBrightnessToHomeKit,
   wledRgb,
@@ -130,6 +147,17 @@ export interface HapConnection {
   authenticated: boolean;
 }
 
+export interface AdaptiveLightingStatus {
+  active?: ActiveAdaptiveLightingTransition | undefined;
+  saved?: SavedSchedule | undefined;
+  homeKit: HomeKitState;
+  target?: { temperature: number; at: number } | undefined;
+  request?: AdaptiveRequest | undefined;
+  sentWhileOff?: number | undefined;
+  heldBrightness?: number | undefined;
+  unconfirmed?: Unconfirmed | undefined;
+}
+
 export interface DeviceStatus {
   name: string;
   topic: string;
@@ -137,6 +165,7 @@ export interface DeviceStatus {
   capabilities: Capability[];
   scenes?: { name: string; id: number }[];
   light?: WledLight;
+  adaptiveLighting?: AdaptiveLightingStatus;
   state: Record<string, unknown> | null;
   availability?: string;
 }
@@ -345,17 +374,6 @@ function formatHint(
       placement: "value",
     };
   }
-  if (key === "color_temp" && typeof value === "number") {
-    // Raw mireds are shown as-is, but the Kelvin hint is only meaningful for a
-    // positive value: color_temp 0 would render "Infinity K" and negatives a
-    // bogus negative Kelvin, so suppress the hint in those cases.
-    const kelvin = Math.round(1_000_000 / value);
-    if (!Number.isFinite(kelvin) || kelvin <= 0) return null;
-    return {
-      html: `<span class="hint">\u{2192} ${String(kelvin)} K</span>`,
-      placement: "value",
-    };
-  }
   if (
     key === "color" &&
     typeof value === "object" &&
@@ -486,11 +504,36 @@ function renderConnectionsList(connections: HapConnection[]): string {
   return `<ul class="conn-list">${items}</ul>`;
 }
 
+function kelvin(mireds: number): number {
+  return Math.round(1_000_000 / mireds);
+}
+
+function temperature(mireds: number | undefined, stacked = false): string {
+  if (mireds === undefined) return "—";
+  const k = kelvin(mireds);
+  if (!Number.isFinite(k) || k <= 0) return String(mireds);
+  const raw = `(${String(mireds)} mireds)`;
+  return `${String(k)} K ${stacked ? `<small>${raw}</small>` : raw}`;
+}
+
 interface HomeKitRow {
   capability: string;
   name: string;
   value: string;
-  hint?: string | undefined;
+}
+
+function reportedState(
+  state: Record<string, unknown>,
+  capabilities: Capability[],
+  type: DeviceType,
+  light?: WledLight,
+): HomeKitState {
+  switch (type) {
+    case "z2m":
+      return z2mToHomeKit(state, state, capabilities);
+    case "wled":
+      return wledToHomeKit(state, state, light);
+  }
 }
 
 function computeHomeKitValues(
@@ -499,15 +542,7 @@ function computeHomeKitValues(
   type: DeviceType,
   light?: WledLight,
 ): HomeKitRow[] {
-  let hk: ReturnType<typeof z2mToHomeKit>;
-  switch (type) {
-    case "z2m":
-      hk = z2mToHomeKit(state, state, capabilities);
-      break;
-    case "wled":
-      hk = wledToHomeKit(state, state, light);
-      break;
-  }
+  const hk = reportedState(state, capabilities, type, light);
   const rows: HomeKitRow[] = [];
   for (const cap of capabilities) {
     switch (cap) {
@@ -533,12 +568,7 @@ function computeHomeKitValues(
         rows.push({
           capability: "color_temp",
           name: "ColorTemperature",
-          value:
-            clamped === undefined ? "\u{2014}" : `${String(clamped)} mireds`,
-          hint:
-            clamped === undefined
-              ? undefined
-              : `<span class="hint">\u{2192} ${String(Math.round(1_000_000 / clamped))} K</span>`,
+          value: temperature(clamped),
         });
         break;
       }
@@ -608,8 +638,7 @@ function renderHomeKitSection(
     .map((r) => {
       const vtName = `${vtPrefix}-hk-${r.name}`;
       const valClass = r.value === "\u{2014}" ? ' class="na"' : "";
-      const hint = r.hint ?? "";
-      return `<tr><td class="key">${escapeHtml(r.capability)}</td><td>${escapeHtml(r.name)}</td><td${valClass} data-vt="${vtName}">${escapeHtml(r.value)}${hint}</td></tr>`;
+      return `<tr><td class="key">${escapeHtml(r.capability)}</td><td>${escapeHtml(r.name)}</td><td${valClass} data-vt="${vtName}">${escapeHtml(r.value)}</td></tr>`;
     })
     .join("");
   return `<div class="label">HomeKit</div>\n<table><tbody>${rowsHtml}</tbody></table>`;
@@ -647,6 +676,332 @@ function renderHeatedBeddingZone(zone: HeatedBeddingZoneStatus): string {
   return `<div class="label">MQTT state <span class="topic">${escapeHtml(zone.topic)}</span></div>${rows}<div class="label">Pending callers: ${String(zone.pending)}</div>`;
 }
 
+interface AdaptiveLight {
+  device: DeviceStatus;
+  status: AdaptiveLightingStatus;
+}
+
+function utc(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+}
+
+function scheduleSeries({ device, status }: AdaptiveLight) {
+  const schedule = status.active ?? status.saved?.schedule;
+  if (!schedule) return;
+  const { transitionStartMillis: start, brightnessAdjustmentRange: range } =
+    schedule;
+  const [cool, warm] = colorTempRange(device.light ?? {});
+  const points = knots(schedule.transitionCurve).map(
+    ({ time, temperature, factor }) => {
+      const at = (brightness: number) =>
+        Math.max(
+          cool,
+          Math.min(warm, Math.round(temperature + factor * brightness)),
+        );
+      return {
+        time: start + time,
+        temperature,
+        factor,
+        low: at(range.minBrightnessValue),
+        high: at(range.maxBrightnessValue),
+      };
+    },
+  );
+  const end = points.at(-1)?.time ?? start;
+  if (
+    end <= start ||
+    !Number.isFinite(new Date(start).getTime()) ||
+    !Number.isFinite(new Date(end).getTime())
+  )
+    return;
+  const target = status.active && status.target;
+  const at = target && target.at - schedule.timeMillisOffset;
+  return {
+    name: device.name,
+    start,
+    end,
+    points,
+    cool,
+    warm,
+    range,
+    active: !!status.active,
+    target:
+      target && at !== undefined && at >= start && at <= end
+        ? { at, mireds: target.temperature }
+        : undefined,
+  };
+}
+
+function renderSchedule(lights: AdaptiveLight[]): string {
+  const series = lights.map(scheduleSeries).filter((s) => s !== undefined);
+  const active = series.filter((s) => s.active);
+  const plotted = active.length
+    ? active
+    : series.toSorted((a, b) => b.start - a.start).slice(0, 1);
+  const first = plotted[0];
+  if (!first) return '<p class="label">No schedule to plot</p>';
+  const start = Math.min(...plotted.map((s) => s.start));
+  const end = Math.max(...plotted.map((s) => s.end));
+  const x = (ms: number) => (ms - start) / (end - start);
+  const targets = plotted.flatMap(({ name, target }) =>
+    target ? [{ name, ...target }] : [],
+  );
+  const top =
+    Math.ceil(
+      Math.max(
+        5000,
+        ...plotted.flatMap((s) =>
+          s.points.map((p) => kelvin(Math.min(p.low, p.high))),
+        ),
+        ...targets.map((t) => kelvin(t.mireds)),
+      ) / 1000,
+    ) * 1000;
+  const span = top - 2000;
+  const ticks = Array.from(
+    { length: span / 1000 + 1 },
+    (_, i) => top - 1000 * i,
+  );
+  const y = (mireds: number) => top - kelvin(mireds);
+  const bands: string[] = [];
+  const lines: string[] = [];
+  const limitKeys = new Set<string>();
+  for (const { name, points, range, cool, warm } of plotted) {
+    const label = escapeHtml(name);
+    lines.push(
+      `<g data-light="${label}" data-cool="${String(cool)}" data-warm="${String(warm)}">`,
+    );
+    const line = (level: "low" | "high") => {
+      const brightness =
+        level === "low" ? range.minBrightnessValue : range.maxBrightnessValue;
+      const coords = points.map(
+        (p) => `${String(1000 * x(p.time))},${String(y(p[level]))}`,
+      );
+      const holds = points.map((p, i) => {
+        if (p[level] !== points[i + 1]?.[level]) return;
+        if (p[level] === warm && warm < COLOR_TEMP_MAX) return "low";
+        if (p[level] === cool && cool > COLOR_TEMP_MIN) return "high";
+        return;
+      });
+      const segments = points.slice(0, -1).map((a, i) => {
+        const hold = holds[i] ?? holds[i - 1] ?? holds[i + 1];
+        if (!hold) return "solid";
+        const b = points[i + 1];
+        return level !== hold && a.low === a.high && b?.low === b?.high
+          ? "skip"
+          : "limit";
+      });
+      let from = 0;
+      for (const [i, kind] of segments.entries()) {
+        if (kind === segments[i + 1]) continue;
+        if (kind !== "skip") {
+          if (kind === "limit") limitKeys.add(`<i class="${level}"></i>`);
+          const values = points
+            .slice(from, i + 2)
+            .map((p) => p.temperature + p.factor * brightness);
+          lines.push(
+            `<polyline points="${coords.slice(from, i + 2).join(" ")}" class="${kind} ${level}" data-brightness="${String(brightness)}" data-mireds="${values.join(",")}" vector-effect="non-scaling-stroke"/>`,
+          );
+        }
+        from = i + 1;
+      }
+      return coords;
+    };
+    const high = line("high");
+    const low = line("low");
+    lines.push("</g>");
+    bands.push(
+      `<polygon points="${[...low, ...high.toReversed()].join(" ")}" fill="url(#band)"/>`,
+    );
+  }
+  const markers = targets
+    .map(
+      ({ name, at, mireds }) =>
+        `<i class="target" style="left:${String(100 * x(at))}%;top:${String((100 * y(mireds)) / span)}%" title="${escapeHtml(name)} · ${temperature(mireds)} · ${utc(at)} UTC"></i>`,
+    )
+    .join("");
+  const latest = Math.max(...targets.map((t) => t.at));
+  const times = [0, 1, 2, 3, 4]
+    .map(
+      (i) =>
+        `<span>${utc(start + ((end - start) * i) / 4).slice(11, 16)}</span>`,
+    )
+    .join("");
+  const brightness = (key: "minBrightnessValue" | "maxBrightnessValue") =>
+    [...new Set(plotted.map((s) => `${String(s.range[key])}%`))].join(" / ");
+  return `<div class="schedule-range">${active.length ? "" : `Saved · ${escapeHtml(first.name)} · `}${utc(start)} → ${utc(end)} UTC</div>
+  <div class="schedule">
+    <div class="scale">${ticks.map((k) => `<span>${String(k)} K</span>`).join("")}</div>
+    <div class="plot" data-start="${String(start)}" data-end="${String(end)}">
+      <svg viewBox="0 0 1000 ${String(span)}" preserveAspectRatio="none" role="img" aria-label="Adaptive Lighting schedules in kelvins, UTC">
+        <linearGradient id="band" gradientUnits="userSpaceOnUse" x2="0" y1="${String(top - 5000)}" y2="${String(span)}"><stop stop-color="#88c8fa"/><stop offset=".55" stop-color="#ffe3a6"/><stop offset="1" stop-color="#f9a467"/></linearGradient>
+        <path d="${ticks.map((k) => `M0 ${String(top - k)}H1000`).join("")}${[250, 500, 750].map((v) => `M${String(v)} 0V${String(span)}`).join("")}" stroke="#dfe5e9" vector-effect="non-scaling-stroke"/>
+        ${bands.join("")}${lines.join("")}
+      </svg>
+      ${markers ? `<i class="latest" style="left:${String(100 * x(latest))}%"></i>${markers}` : ""}
+      <div class="reading" role="tooltip" hidden></div>
+    </div>
+    <div class="times">${times}</div>
+  </div>
+  <div class="legend"><span class="high">${brightness("maxBrightnessValue")} brightness</span><span class="low">${brightness("minBrightnessValue")} brightness</span>${limitKeys.size ? `<span class="limit-key">${[...limitKeys].join("")}Light limit</span>` : ""}${markers ? `<span>● Targets</span><span class="clock">Latest ${utc(latest).slice(11)} UTC</span>` : ""}</div>`;
+}
+
+function lightingFields(fields: Record<string, unknown>): string {
+  return `<dl>${Object.entries(fields)
+    .map(([name, value]) => {
+      const text =
+        value instanceof Date
+          ? Number.isFinite(value.getTime())
+            ? `<time datetime="${value.toISOString()}">${utc(value.getTime())} UTC</time>`
+            : "—"
+          : escapeHtml(formatValue(value ?? "—"));
+      return `<dt>${escapeHtml(name)}</dt><dd>${text}</dd>`;
+    })
+    .join("")}</dl>`;
+}
+
+function scheduleDetails(
+  name: string,
+  schedule: ActiveAdaptiveLightingTransition,
+): string {
+  const { transitionCurve, ...settings } = schedule;
+  const start = schedule.transitionStartMillis;
+  const end = start + (knots(transitionCurve).at(-1)?.time ?? 0);
+  const rows = transitionCurve
+    .map(
+      ({ transitionTime, duration, temperature, brightnessAdjustmentFactor }) =>
+        [
+          transitionTime,
+          duration ?? "—",
+          temperature,
+          brightnessAdjustmentFactor,
+        ]
+          .map((value, i) => String(value).padStart(i < 2 ? 12 : 22))
+          .join(" "),
+    )
+    .join("\n");
+  return `<h4>${name}</h4>
+    ${lightingFields({ Start: new Date(start), End: new Date(end), ...settings })}
+    <h4>Transition curve · ${String(transitionCurve.length)} entries</h4>
+    <pre>   Move (ms)    Hold (ms)    Temperature (mireds)     Adjustment per 1%\n${escapeHtml(rows)}</pre>`;
+}
+
+function renderAdaptiveLight(
+  { device, status }: AdaptiveLight,
+  index: number,
+): string {
+  const { active, saved, target, homeKit } = status;
+  const restored = active && active.transitionStartBuffer === saved?.restored;
+  const source = active
+    ? restored
+      ? "Restored"
+      : "Home hub"
+    : saved
+      ? "Saved schedule"
+      : "No schedule";
+  const range = colorTempRange(device.light ?? {});
+  const schedule = active ?? saved?.schedule;
+  const reported =
+    device.state &&
+    reportedState(device.state, device.capabilities, device.type, device.light);
+  const reportedTemperature =
+    reported &&
+    showsColor(reported, { ...device.light, capabilities: device.capabilities })
+      ? "color"
+      : temperature(
+          typeof reported?.color_temp === "number"
+            ? reported.color_temp
+            : undefined,
+          true,
+        );
+  const power =
+    device.availability === "offline"
+      ? "Offline"
+      : reported?.on === undefined
+        ? "Unknown"
+        : reported.on
+          ? "On"
+          : "Off";
+  const brightness = homeKit.brightness;
+  const white = device.capabilities.includes("color_hs");
+  const savedState = saved
+    ? isDailyLoop(knots(saved.schedule.transitionCurve))
+      ? "Daily loop"
+      : "Cannot restore"
+    : "None";
+  const fields = lightingFields({
+    Mode: "Automatic",
+    Device: device.type,
+    Topic: device.topic,
+    Capabilities: device.capabilities.join(", "),
+    "Temperature range": `${String(kelvin(range[1]))}–${String(kelvin(range[0]))} K (${range.join("–")} mireds)`,
+    "Siri’s white": white
+      ? `${temperature(device.light?.whiteColorTemp ?? DEFAULT_WHITE_COLOR_TEMP)} without a restorable schedule`
+      : "Unavailable",
+    "Saved hub schedule": savedState,
+    "Restored start buffer": saved?.restored,
+    "Update interval":
+      schedule && `${String(schedule.updateInterval / 1000)} s`,
+    "Notification threshold":
+      schedule && `${String(schedule.notifyIntervalThreshold / 1000)} s`,
+    ...(device.type === "z2m"
+      ? {
+          "Fade while on": `${String(ADAPTIVE_TRANSITION_SECONDS)} s`,
+          "Brightness settling": `${String(BRIGHTNESS_SETTLE_MS)} ms`,
+        }
+      : {
+          "White channels (K)": device.light?.whiteChannels,
+          "White segments": device.light?.whiteSegments,
+          "Color segments": device.light?.colorSegments,
+          Gamma: device.light?.gamma ?? 1,
+        }),
+    "HomeKit values": homeKit,
+    "Last target": temperature(target?.temperature),
+    "Calculated at": target && new Date(target.at),
+    "Last request": temperature(status.request?.temperature),
+    "Shown on retry": temperature(status.request?.shown),
+    "Sent while off": temperature(status.sentWhileOff),
+    "Held brightness (%)": status.heldBrightness,
+    "Write confirmation": `${String(CONFIRMATION_MS)} ms`,
+    "Unconfirmed writes":
+      status.unconfirmed && JSON.stringify(status.unconfirmed),
+  });
+  const details = active ? scheduleDetails("Active schedule", active) : "";
+  const savedDetails =
+    saved && !isDeepStrictEqual(saved.schedule, active)
+      ? scheduleDetails("Saved hub schedule", saved.schedule)
+      : "";
+  const id = `schedule-${String(index)}`;
+  return `<tbody>
+    <tr class="light">
+      <th scope="row"><details id="${id}"><summary aria-controls="${id}-details">${escapeHtml(device.name)}</summary></details></th>
+      <td><strong class="power ${power.toLowerCase()}">${power}</strong></td>
+      <td class="brightness">${brightness === undefined ? "—" : `${String(brightness)}%`}</td>
+      <td class="mode">${active ? "<b>Adaptive</b>" : "Inactive"}<small>${source}</small></td>
+      <td class="target-temp">${temperature(active ? target?.temperature : undefined, true)}</td>
+      <td class="reported">${reportedTemperature}</td>
+    </tr>
+    <tr class="settings" id="${id}-details"><td colspan="6">${fields}${details}${savedDetails}</td></tr>
+  </tbody>`;
+}
+
+function renderAdaptiveLighting(devices: DeviceStatus[]): string {
+  const lights = devices.flatMap((device) =>
+    device.adaptiveLighting
+      ? [{ device, status: device.adaptiveLighting }]
+      : [],
+  );
+  if (!lights.length) return "";
+  const active = lights.filter(({ status }) => status.active).length;
+  return `<section class="device lighting">
+    <div class="lighting-head"><h2>Adaptive Lighting</h2><span>${String(active)} of ${String(lights.length)} adaptive</span></div>
+    ${renderSchedule(lights)}
+    <table aria-label="Adaptive Lighting by light">
+      <thead><tr><th scope="col">Light</th><th scope="col">Power</th><th scope="col">Brightness</th><th scope="col">Mode</th><th scope="col">Target</th><th scope="col">Reported</th></tr></thead>
+      ${lights.map(renderAdaptiveLight).join("")}
+    </table>
+  </section>`;
+}
+
 function renderStatusContent(data: StatusData): string {
   let devicesHtml = "";
   const sortedDevices = data.devices.toSorted((a, b) =>
@@ -678,7 +1033,10 @@ function renderStatusContent(data: StatusData): string {
     } else {
       const rows = Object.entries(device.state)
         .map(([k, v]) => {
-          const display = formatValue(v);
+          const display =
+            k === "color_temp" && typeof v === "number"
+              ? temperature(v)
+              : formatValue(v);
           const hint = formatHint(k, v, device.capabilities, device);
           const keyHint = hint?.placement === "key" ? hint.html : "";
           const valueHint = hint?.placement === "value" ? hint.html : "";
@@ -769,6 +1127,7 @@ function renderStatusContent(data: StatusData): string {
     ${renderConnectionsList(data.hap.connections)}
   </div>
 </div>
+${renderAdaptiveLighting(sortedDevices)}
 ${devicesHtml}`;
 }
 
@@ -790,6 +1149,72 @@ function renderStatusPage(data: StatusData): string {
   .status .err { color: #c22; font-weight: bold; }
   .device { background: #fff; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
   .device h2 { margin-top: 0; margin-bottom: 0.15rem; }
+  .lighting { font-variant-numeric: tabular-nums; }
+  .lighting-head, .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; }
+  .lighting-head span { color: #526577; font-size: 0.875rem; }
+  .lighting-head span, .clock { margin-left: auto; }
+  .schedule-range { font-size: 0.85rem; color: #526577; overflow-wrap: anywhere; }
+  .schedule { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 0.55rem 1rem; margin: 1.5rem 1.2rem 0.75rem 0; font-size: 0.78rem; text-align: right; color: #526577; }
+  .scale, .times { display: flex; justify-content: space-between; }
+  .scale { flex-direction: column; margin: -0.55rem 0; }
+  .times { grid-column: 2; margin: 0 -1.4em; }
+  .plot { position: relative; height: 9rem; cursor: crosshair; }
+  .plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
+  .plot polyline { fill: none; stroke: currentColor; stroke-width: 2px; }
+  .latest { position: absolute; top: 0; bottom: 0; border-left: 1px dashed #233b54; }
+  .target { position: absolute; transform: translate(-50%, -50%); width: 0.55rem; height: 0.55rem; border: 2px solid white; border-radius: 50%; background: #233b54; }
+  .legend { margin-bottom: 1rem; font-size: 0.82rem; color: #233b54; }
+  .legend span.high::before, .legend span.low::before, .limit-key i { content: ""; display: inline-block; width: 1.3em; vertical-align: middle; border-top: 3px solid currentColor; margin-right: 0.45em; }
+  .solid.high, .legend span.high::before { color: #2771a7; }
+  .solid.low, .legend span.low::before { color: #bb5615; }
+  .limit.high, .limit-key .high { color: #5998c9; }
+  .limit.low, .limit-key .low { color: #d67549; }
+  .limit { stroke-dasharray: 0.1 4; stroke-linecap: round; }
+  .limit-key i { border-top: 2px dotted currentColor; }
+  .reading { position: absolute; z-index: 1; pointer-events: none; box-sizing: border-box; width: max-content; max-width: min(100%, 18rem); padding: 0.45rem 0.65rem; border-radius: 6px; background: #19324b; color: white; text-align: left; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+  .lighting table { table-layout: fixed; width: 100%; text-align: left; font-family: inherit; color: #233b54; }
+  .lighting thead { color: #526577; background: #f4f7fa; font-size: 0.8rem; }
+  .lighting th, .lighting td { padding: 0.65rem 0.4rem; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .lighting thead th:first-child { width: 26%; }
+  .lighting thead th:nth-child(2) { width: 5rem; }
+  .lighting thead th:nth-child(3), .brightness { text-align: center; }
+  .light { position: relative; border-top: 1px solid #e4e7ea; }
+  .light:hover { background: #f6f8fa; }
+  .lighting summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; font-size: 0.95rem; }
+  .lighting summary::-webkit-details-marker { display: none; }
+  .lighting summary::before { content: ""; flex: none; width: 0.4rem; height: 0.4rem; border: solid #526577; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+  .lighting summary::after { content: ""; position: absolute; inset: 0; }
+  .lighting details[open] summary::before { transform: rotate(45deg); }
+  .lighting tbody:not(:has(details[open])) .settings { display: none; }
+  .light small { display: block; color: #526577; font-size: 0.78rem; margin-top: 0.1rem; }
+  .power { display: inline-flex; gap: 0.35rem; align-items: center; padding: 0.18rem 0.5rem; border-radius: 1rem; font-size: 0.8rem; color: #485666; background: #eef1f4; }
+  .power::before { content: ""; width: 0.42rem; height: 0.42rem; border: 1px solid; border-radius: 50%; }
+  .power.on { color: #11623f; background: #dff6e9; }
+  .power.on::before { background: currentColor; }
+  .power.offline, .power.unknown { color: #874500; background: #fff1d9; }
+  .power.offline::before, .power.unknown::before { display: none; }
+  .mode b { color: #225e90; }
+  .lighting dl { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); font-size: 0.85rem; overflow-wrap: anywhere; }
+  .lighting dt, .lighting dd { padding: 0.22rem 0; margin: 0; border-bottom: 1px solid #eee; }
+  .lighting dt { color: #546474; padding-right: 0.5rem; }
+  .lighting dd, .lighting pre { font: 0.85rem monospace; white-space: pre-wrap; }
+  .lighting pre { white-space: pre; overflow: auto; padding: 0.5rem; background: #f6f8fa; line-height: 1.5; }
+  @media (max-width: 680px) {
+    .lighting table, .lighting thead, .lighting tbody, .settings, .settings td { display: block; }
+    .lighting thead tr, .light { display: grid; grid-template-columns: auto 1fr 28% 28%; align-items: center; padding: 0.45rem 0; }
+    .lighting th, .lighting td { padding: 0.15rem 0.2rem; }
+    .lighting thead th:first-child, .light th, .light .mode { grid-column: 1 / 3; width: auto; }
+    .lighting thead th:nth-child(n+2):nth-child(-n+4) { position: absolute; clip-path: inset(50%); }
+    .light .target-temp { grid-column: 3; grid-row: 1 / 4; }
+    .light .reported { grid-column: 4; grid-row: 1 / 4; }
+    .light .brightness { text-align: left; }
+    .light small { font-size: 0.73rem; }
+    .light .mode { font-size: 0.8rem; }
+    .legend { justify-content: space-between; gap: 0.4rem; }
+    .clock { margin: 0; }
+    .lighting dl { grid-template-columns: 40% 60%; }
+    .times span:nth-child(even) { visibility: hidden; }
+  }
   .topic { font-weight: normal; font-family: monospace; color: #888; font-size: 0.85em; margin-left: 0.4em; }
   .type-badge { font-size: 0.55em; font-weight: normal; color: #888; background: #f0f0f0; padding: 0.05em 0.4em; border-radius: 3px; vertical-align: middle; margin-left: 0.3em; }
   .label { font-weight: bold; margin-top: 0.5rem; }
@@ -835,10 +1260,58 @@ function msUntilChange(ms) {
   if (Math.floor(s / 3600) < 24) return 60000 - (ms % 60000);
   return 3600000 - (ms % 3600000);
 }
+function scheduleHover(plot) {
+  const tip = plot.querySelector(".reading");
+  const view = plot.querySelector("svg").viewBox.baseVal;
+  const start = Number(plot.dataset.start);
+  const end = Number(plot.dataset.end);
+  const lines = Array.from(plot.querySelectorAll("polyline"), line => ({
+    points: Array.from(line.points),
+    mireds: line.dataset.mireds.split(",").map(Number),
+    brightness: line.dataset.brightness,
+    limited: line.classList.contains("limit"),
+    ...line.parentElement.dataset,
+  }));
+  plot.onpointerleave = () => { tip.hidden = true; };
+  plot.onpointerenter = plot.onpointermove = ({clientX, clientY, target}) => {
+    const box = plot.getBoundingClientRect();
+    const left = clientX - box.left;
+    const top = clientY - box.top;
+    const fraction = Math.max(0, Math.min(1, left / box.width));
+    const x = fraction * view.width;
+    let reading;
+    let distance = 8;
+    for (const line of lines) {
+      const { points, mireds } = line;
+      if (x < points[0].x) continue;
+      const i = points.findIndex((p, index) => index > 0 && p.x >= x);
+      if (i < 0) continue;
+      const a = points[i - 1], b = points[i];
+      const t = a.x === b.x ? 1 : (x - a.x) / (b.x - a.x);
+      const y = (a.y + t * (b.y - a.y)) * box.height / view.height;
+      if (Math.abs(top - y) >= distance) continue;
+      distance = Math.abs(top - y);
+      const value = Math.round(mireds[i - 1] + t * (mireds[i] - mireds[i - 1]));
+      const m = Math.max(line.cool, Math.min(line.warm, value));
+      const label = line.limited && (m === Number(line.cool) || m === Number(line.warm))
+        ? "Light limit" : line.brightness + "% brightness";
+      reading = line.light + " · " + label + "\\n" +
+        Math.round(1000000 / m) + " K (" + m + " mireds)";
+    }
+    tip.hidden = !reading || target.matches(".target");
+    if (tip.hidden) return;
+    const time = new Date(start + fraction * (end - start)).toISOString().slice(0, 19).replace("T", " ");
+    tip.textContent = reading + "\\n" + time + " UTC";
+    tip.style.left = Math.max(0, Math.min(left - tip.offsetWidth / 2, box.width - tip.offsetWidth)) + "px";
+    tip.style.top = (top < tip.offsetHeight + 12 ? top + 12 : top - tip.offsetHeight - 12) + "px";
+  };
+}
 var timers = []; // declared here, cleared in scheduleUpdates below
 function scheduleUpdates() {
   for (var i = 0; i < timers.length; i++) clearTimeout(timers[i]); // clear all pending
   timers = [];
+  const plot = document.querySelector(".plot");
+  if (plot) scheduleHover(plot);
   var els = document.querySelectorAll("[data-ts]");
   for (var j = 0; j < els.length; j++) {
     (function(el) {
@@ -878,9 +1351,17 @@ src.onopen = function() {
 };
 src.onmessage = function(e) {
   var content = document.getElementById("content");
-  if (!document.startViewTransition) {
+  function replaceContent() {
+    var open = Array.from(content.querySelectorAll("details[open]"), el => el.id);
     content.innerHTML = e.data;
+    open.forEach(id => {
+      var details = document.getElementById(id);
+      if (details) details.open = true;
+    });
     scheduleUpdates();
+  }
+  if (!document.startViewTransition) {
+    replaceContent();
     return;
   }
   var oldVals = {};
@@ -899,12 +1380,11 @@ src.onmessage = function(e) {
     el.style.viewTransitionName = changed[name] ? name : "";
   });
   document.startViewTransition(function() {
-    content.innerHTML = e.data;
+    replaceContent();
     content.querySelectorAll("[data-vt]").forEach(function(el) {
       var name = el.getAttribute("data-vt");
       el.style.viewTransitionName = changed[name] ? name : "";
     });
-    scheduleUpdates();
   });
 };
 </script>

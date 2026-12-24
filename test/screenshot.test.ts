@@ -16,8 +16,12 @@ import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import pixelmatch from "pixelmatch";
+import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { Registry } from "prom-client";
 import { captureStatusPage } from "../demo/capture.ts";
+import { fixtureData } from "../demo/fixture.ts";
+import { startMetricsServer } from "../src/metrics.ts";
 
 const GOLDEN_FILE = "demo/status-page.png";
 
@@ -25,6 +29,185 @@ const GOLDEN_FILE = "demo/status-page.png";
 describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
   "screenshot golden file",
   () => {
+    test("the schedule fits a phone and its details stay open across live updates", async () => {
+      const data = structuredClone(fixtureData);
+      data.devices[0]!.name = "Downstairs Bathroom";
+      const browser = await chromium.launch({ args: ["--no-sandbox"] });
+      const ms = startMetricsServer(0, new Registry(), "127.0.0.1", () => data);
+      try {
+        const page = await browser.newPage({
+          viewport: { width: 800, height: 800 },
+          timezoneId: "America/Los_Angeles",
+          locale: "en-US",
+        });
+        await page.clock.setFixedTime(new Date("2030-01-01T03:30:00Z"));
+        const addr = ms.server.address();
+        if (!addr || typeof addr === "string")
+          throw new Error("No metrics port");
+        await page.goto(`http://127.0.0.1:${String(addr.port)}/`);
+        await page.waitForFunction("src.readyState === EventSource.OPEN");
+        const panel = page.locator(".lighting");
+        const table = panel.getByRole("table", {
+          name: "Adaptive Lighting by light",
+        });
+        expect(await table.getByRole("columnheader").allTextContents()).toEqual(
+          ["Light", "Power", "Brightness", "Mode", "Target", "Reported"],
+        );
+        expect(await table.getByRole("rowheader").count()).toBe(3);
+        expect(
+          await panel
+            .locator("h2")
+            .evaluate((el) => getComputedStyle(el).color),
+        ).toBe(
+          await page
+            .locator(".device:not(.lighting) h2")
+            .first()
+            .evaluate((el) => getComputedStyle(el).color),
+        );
+        const light = table.locator("tbody", {
+          hasText: "Downstairs Bathroom",
+        });
+        const settings = light.locator(".settings");
+        expect(await settings.isVisible()).toBe(false);
+        const plot = panel.locator(".plot");
+        const tip = plot.getByRole("tooltip", { includeHidden: true });
+        const hover = async (fraction: number, kelvins: number) => {
+          const box = (await plot.boundingBox())!;
+          await plot.hover({
+            position: {
+              x: box.width * fraction,
+              y: (box.height * (5000 - kelvins)) / 3000,
+            },
+          });
+        };
+        for (const x of [0.05, 0.95]) {
+          await hover(x, 2404);
+          expect(await tip.isVisible()).toBe(true);
+          expect(await tip.textContent()).toContain(
+            "LED Strip · Light limit\n2404 K (416 mireds)",
+          );
+        }
+        await hover(0.55, 4900);
+        expect(await tip.textContent()).toContain(
+          "Downstairs Bathroom · 100% brightness\n4950 K (202 mireds)\n2026-11-25 21:",
+        );
+        await hover(0.55, 3000);
+        expect(await tip.textContent()).toContain(
+          "Downstairs Bathroom · 10% brightness\n3003 K (333 mireds)",
+        );
+        const reading = async (hours: number, kelvins: number) => {
+          await plot.evaluate(
+            (el, { hours, kelvins }) => {
+              const rect = el.getBoundingClientRect();
+              el.dispatchEvent(
+                new PointerEvent("pointermove", {
+                  clientX: rect.left + (rect.width * hours) / 24,
+                  clientY: rect.top + (rect.height * (5000 - kelvins)) / 3000,
+                }),
+              );
+            },
+            { hours, kelvins },
+          );
+          return tip.textContent();
+        };
+        expect(await reading(7.5, 2813)).toBe(
+          "Downstairs Bathroom · 100% brightness\n2793 K (358 mireds)\n2026-11-25 15:30:00 UTC",
+        );
+        expect(await reading(15, 2982)).toBe(
+          "Downstairs Bathroom · 10% brightness\n2976 K (336 mireds)\n2026-11-25 23:00:00 UTC",
+        );
+        expect(await reading(19, 2554)).toBe(
+          "LED Strip · 10% brightness\n2545 K (393 mireds)\n2026-11-26 03:00:00 UTC",
+        );
+        expect(await reading(19, 2470)).toBe(
+          "Downstairs Bathroom · 10% brightness\n2445 K (409 mireds)\n2026-11-26 03:00:00 UTC",
+        );
+        await hover(0.55, 3900);
+        expect(await tip.isVisible()).toBe(false);
+        await page.setViewportSize({ width: 375, height: 800 });
+        for (const column of ["Target", "Reported"]) {
+          const header = table.getByRole("columnheader", { name: column });
+          const cells = table.locator(
+            column === "Target" ? ".target-temp" : ".reported",
+          );
+          const left = await header.evaluate(
+            (el) => el.getBoundingClientRect().left,
+          );
+          expect(
+            await cells.evaluateAll((els) =>
+              els.map((el) => el.getBoundingClientRect().left),
+            ),
+          ).toEqual([left, left, left]);
+        }
+        await light.locator("summary").click();
+        expect(await settings.isVisible()).toBe(true);
+        expect(await table.locator(".settings:visible").count()).toBe(1);
+        expect(
+          await panel.evaluate((el) => el.scrollWidth <= el.clientWidth),
+        ).toBe(true);
+        expect(await panel.locator("svg").count()).toBe(1);
+        expect(
+          await panel
+            .locator(".schedule")
+            .evaluate((el) => getComputedStyle(el).fontFamily),
+        ).not.toContain("monospace");
+        expect(await panel.locator(".schedule-range").textContent()).toBe(
+          "2026-11-25 08:00:00 → 2026-11-26 08:00:00 UTC",
+        );
+        expect(await panel.locator(".times span").allTextContents()).toEqual([
+          "08:00",
+          "14:00",
+          "20:00",
+          "02:00",
+          "08:00",
+        ]);
+        expect(await panel.locator(".clock").textContent()).toBe(
+          "Latest 00:00:00 UTC",
+        );
+        expect(await panel.locator(".latest").getAttribute("style")).toContain(
+          "66.66",
+        );
+        const target = panel.locator('.target[title^="Downstairs Bathroom"]');
+        expect(await target.getAttribute("style")).toContain("66.66");
+        expect(await light.locator("time").first().textContent()).toContain(
+          "2026-11-26 00:00:00 UTC",
+        );
+        await hover(0.95, 2404);
+        for (const version of ["transitions", "fallback"]) {
+          if (version === "fallback")
+            await page.evaluate("document.startViewTransition = undefined");
+          data.devices[0]!.adaptiveLighting!.target!.at += 3_600_000;
+          data.bridge.version = version;
+          ms.notifyStateChange();
+          await page.getByText(`Version ${version}`).waitFor();
+          expect(await panel.locator(".clock").textContent()).toBe(
+            version === "transitions"
+              ? "Latest 01:00:00 UTC"
+              : "Latest 02:00:00 UTC",
+          );
+          expect(await target.getAttribute("style")).toContain(
+            version === "transitions" ? "70.83" : "75%",
+          );
+          expect(await panel.locator("details[open]").count()).toBe(1);
+          await tip.waitFor({ timeout: 3000 });
+          expect(await tip.textContent()).toContain("2026-11-26 06:");
+          expect(
+            await plot.evaluate((el) => el.scrollWidth <= el.clientWidth),
+          ).toBe(true);
+          expect(
+            await light
+              .getByText("Active schedule", { exact: true })
+              .isVisible(),
+          ).toBe(true);
+        }
+        await light.locator("summary").press("Enter");
+        expect(await settings.isVisible()).toBe(false);
+      } finally {
+        await browser.close();
+        await ms.close();
+      }
+    }, 30000);
+
     test("matches demo/status-page.png", async () => {
       if (!existsSync(GOLDEN_FILE)) {
         throw new Error(
