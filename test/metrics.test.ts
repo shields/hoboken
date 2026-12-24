@@ -149,6 +149,7 @@ describe("startMetricsServer", () => {
     ms = startMetricsServer(0, register);
 
     await listening(ms.server);
+    expect(ms.server.address()).toMatchObject({ address: "127.0.0.1" });
     const port = addr(ms.server);
 
     const res = await fetch(`http://127.0.0.1:${String(port)}/metrics`);

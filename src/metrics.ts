@@ -211,7 +211,8 @@ export interface MetricsServerOptions {
 export function startMetricsServer(
   port: number,
   register: Registry,
-  bind?: string,
+  // Keep test servers on loopback. startBridge supplies the deployment address.
+  host = "127.0.0.1",
   getStatus?: GetStatusFn,
   options?: MetricsServerOptions,
 ): MetricsServer {
@@ -281,10 +282,6 @@ export function startMetricsServer(
     process.exit(1);
   });
 
-  // Default to loopback so callers that omit a bind (e.g. tests) don't expose
-  // the server on every interface. The production path opts into all interfaces
-  // explicitly (see startBridge).
-  const host = bind ?? "127.0.0.1";
   server.listen(port, host, () => {
     const addr = server.address();
     const boundPort = typeof addr === "object" && addr ? addr.port : port;
