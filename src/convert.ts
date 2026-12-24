@@ -152,9 +152,9 @@ const NAMED_WHITES: readonly {
 function requestedColorTemp(
   h: number | undefined,
   s: number | undefined,
-  whiteColorTemp: number | undefined,
+  whiteColorTemp = DEFAULT_WHITE_COLOR_TEMP,
 ): number | undefined {
-  if (isWhite(h, s)) return whiteColorTemp ?? DEFAULT_WHITE_COLOR_TEMP;
+  if (isWhite(h, s)) return whiteColorTemp;
   if (h === undefined || s === undefined) return undefined;
   const named = NAMED_WHITES.find(
     (white) => white.hue === h && white.saturation === s,

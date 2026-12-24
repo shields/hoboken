@@ -71,15 +71,23 @@ type SetPayloadFn = (
   source?: "adaptive-lighting",
 ) => void;
 
-const adaptiveLightingControllers = new WeakMap<
-  Accessory,
-  AdaptiveLightingController
->();
+interface AdaptiveLightingState {
+  controller: AdaptiveLightingController;
+  readonly saved: SavedSchedule | undefined;
+}
+
+const adaptiveLights = new WeakMap<Accessory, AdaptiveLightingState>();
+
+export function adaptiveLightingState(
+  accessory: Accessory,
+): AdaptiveLightingState | undefined {
+  return adaptiveLights.get(accessory);
+}
 
 export function adaptiveLightingController(
   accessory: Accessory,
 ): AdaptiveLightingController | undefined {
-  return adaptiveLightingControllers.get(accessory);
+  return adaptiveLightingState(accessory)?.controller;
 }
 
 function setByAdaptiveLighting(context: unknown): boolean {
@@ -339,7 +347,12 @@ export function createLightAccessory(
     // HAP-NodeJS restores a persisted transition when the bridge publishes, so
     // the controller joins the accessory before that.
     accessory.configureController(controller);
-    adaptiveLightingControllers.set(accessory, controller);
+    adaptiveLights.set(accessory, {
+      controller,
+      get saved() {
+        return saved;
+      },
+    });
   }
 
   return accessory;

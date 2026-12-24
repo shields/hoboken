@@ -14,6 +14,7 @@
 
 import { describe, expect, mock, test, afterEach } from "bun:test";
 import { Registry } from "prom-client";
+import type { ActiveAdaptiveLightingTransition } from "@homebridge/hap-nodejs";
 import {
   createMetrics,
   msUntilChange,
@@ -148,6 +149,7 @@ describe("startMetricsServer", () => {
     ms = startMetricsServer(0, register);
 
     await listening(ms.server);
+    expect(ms.server.address()).toMatchObject({ address: "127.0.0.1" });
     const port = addr(ms.server);
 
     const res = await fetch(`http://127.0.0.1:${String(port)}/metrics`);
@@ -566,6 +568,7 @@ describe("status page (GET /)", () => {
     expect(body).toContain("\u{2713}");
     expect(body).toContain("Desk Lamp");
     expect(body).toContain("desk_lamp");
+    expect(body).not.toContain("Adaptive Lighting");
   });
 
   test("shows type badge for z2m device", async () => {
@@ -811,7 +814,7 @@ describe("status page (GET /)", () => {
     expect(body).toContain("80%");
   });
 
-  test("HomeKit ColorTemperature shows mireds", async () => {
+  test("HomeKit ColorTemperature shows kelvins first and keeps the mireds", async () => {
     const register = new Registry();
     const getStatus: GetStatusFn = () =>
       makeStatus({
@@ -834,8 +837,9 @@ describe("status page (GET /)", () => {
       await fetch(`http://127.0.0.1:${String(port)}/`)
     ).text();
     expect(body).toContain("ColorTemperature");
-    expect(body).toContain("370 mireds");
-    expect(body).toContain("\u{2192} 2703 K");
+    expect(body).toContain(
+      'data-vt="v-lamp-hk-ColorTemperature">2703 K (370 mireds)',
+    );
   });
 
   test("HomeKit ColorTemperature clamps out-of-range values", async () => {
@@ -860,8 +864,8 @@ describe("status page (GET /)", () => {
     const body = await (
       await fetch(`http://127.0.0.1:${String(port)}/`)
     ).text();
-    expect(body).toContain("140 mireds");
-    expect(body).toContain("\u{2192} 7143 K");
+    expect(body).toContain("7143 K (140 mireds)");
+    expect(body).toContain("20000 K (50 mireds)");
   });
 
   test("HomeKit Brightness shows percentage", async () => {
@@ -1318,7 +1322,7 @@ describe("status page (GET /)", () => {
     const body = await (
       await fetch(`http://127.0.0.1:${String(port)}/`)
     ).text();
-    expect(body).toContain("\u{2192} 2703 K");
+    expect(body).toContain('data-vt="v-lamp-color-temp">2703 K (370 mireds)');
   });
 
   test("color_temp annotation shows Kelvin even with color_hs capability", async () => {
@@ -1343,7 +1347,7 @@ describe("status page (GET /)", () => {
     const body = await (
       await fetch(`http://127.0.0.1:${String(port)}/`)
     ).text();
-    expect(body).toContain("\u{2192} 2703 K");
+    expect(body).toContain('data-vt="v-lamp-color-temp">2703 K (370 mireds)');
   });
 
   test("color_temp annotation is suppressed for non-positive mireds", async () => {
@@ -1370,7 +1374,7 @@ describe("status page (GET /)", () => {
     ).text();
     expect(body).toContain("color_temp");
     expect(body).not.toContain("Infinity");
-    expect(body).not.toContain(" K</span>");
+    expect(body).toContain('data-vt="v-lamp-color-temp">0</td>');
   });
 
   test("color_hs annotation shows swatch", async () => {
@@ -1562,14 +1566,353 @@ describe("status page (GET /)", () => {
   });
 
   async function renderDevice(
-    device: StatusData["devices"][number],
+    ...devices: StatusData["devices"]
   ): Promise<string> {
     const register = new Registry();
-    const getStatus: GetStatusFn = () => makeStatus({ devices: [device] });
+    const getStatus: GetStatusFn = () => makeStatus({ devices });
     ms = startMetricsServer(0, register, undefined, getStatus);
     await listening(ms.server);
     return (await fetch(`http://127.0.0.1:${String(addr(ms.server))}/`)).text();
   }
+
+  describe("Adaptive Lighting", () => {
+    const hour = 3_600_000;
+    const schedule: ActiveAdaptiveLightingTransition = {
+      iid: 19,
+      transitionStartMillis: Date.UTC(2026, 11, 23),
+      timeMillisOffset: hour,
+      transitionId: "hub<&>",
+      transitionStartBuffer: "aa01",
+      brightnessCharacteristicIID: 20,
+      brightnessAdjustmentRange: {
+        minBrightnessValue: 20,
+        maxBrightnessValue: 80,
+      },
+      updateInterval: 45000,
+      notifyIntervalThreshold: 120000,
+      transitionCurve: [
+        {
+          transitionTime: 0,
+          temperature: 400,
+          brightnessAdjustmentFactor: -1,
+          duration: hour,
+        },
+        {
+          transitionTime: hour,
+          temperature: 200,
+          brightnessAdjustmentFactor: -1,
+        },
+        {
+          transitionTime: 2 * hour,
+          temperature: 400,
+          brightnessAdjustmentFactor: -1,
+        },
+      ],
+    };
+    const light: StatusData["devices"][number] = {
+      name: "Nook <&>",
+      topic: "wled/<nook>",
+      type: "wled",
+      capabilities: ["on_off", "color_temp", "brightness", "color_hs"],
+      state: null,
+      light: {
+        colorSegments: [0],
+        whiteSegments: [1, 2],
+        whiteChannels: { r: 5500, g: 2400, b: 5500, w: 2400 },
+        gamma: 2.2,
+      },
+    };
+
+    test("one UTC axis aligns staggered transitions, holds and clock-adjusted targets", async () => {
+      const page = await renderDevice(
+        ...[0, 1].map((i) => ({
+          ...light,
+          name: `Nook ${String(i)}`,
+          topic: `wled/nook${String(i)}`,
+          adaptiveLighting: {
+            homeKit: { brightness: 50 },
+            active: {
+              ...schedule,
+              transitionStartMillis:
+                Date.UTC(2026, 11, 23, 22, 17, 31) + i * hour,
+              timeMillisOffset: (1 - i) * hour,
+            },
+            target: {
+              at: Date.UTC(2026, 11, 24, 0, 17, 31),
+              temperature: i === 0 ? 250 : 182,
+            },
+          },
+        })),
+      );
+      expect(page).toContain("2 of 2 adaptive");
+      expect(page.match(/<svg /g)).toHaveLength(1);
+      expect(page.match(/class="target"/g)).toHaveLength(2);
+      expect(page).toContain("<span>6000 K</span>");
+      expect(page).toContain(
+        'left:20%;top:50%" title="Nook 0 · 4000 K (250 mireds) · 2026-12-23 23:17:31 UTC',
+      );
+      expect(page).toContain(
+        'left:40%;top:12.625%" title="Nook 1 · 5495 K (182 mireds) · 2026-12-24 00:17:31 UTC',
+      );
+      expect(page).toContain('class="latest" style="left:40%"');
+      expect(page).toContain("Latest 00:17:31 UTC");
+      expect(page).toContain(
+        '<polyline points="0,2875 200,2875 400,505 800,2875"',
+      );
+      expect(page).toContain(
+        '<polyline points="200,3368 400,3368 600,505 1000,3368"',
+      );
+      expect(page).toContain("80% brightness");
+      expect(page).toContain("20% brightness");
+      expect(page).toContain("2026-12-23 22:17:31 → 2026-12-24 03:17:31 UTC");
+      expect(page).toContain("<span>22:17</span>");
+      expect(page).toContain("<span>00:47</span>");
+      expect(page).toContain("<span>03:17</span>");
+      expect(page).not.toContain('class="limit ');
+      expect(page).not.toContain('class="limit-key"');
+    });
+
+    const point = (
+      temperature: number,
+      brightnessAdjustmentFactor: number,
+      transitionTime: number,
+      duration = 0,
+    ) => ({
+      temperature,
+      brightnessAdjustmentFactor,
+      transitionTime,
+      duration,
+    });
+
+    test("a device limit dots the approach, hold and departure, once where both curves meet", async () => {
+      const page = await renderDevice({
+        ...light,
+        adaptiveLighting: {
+          homeKit: {},
+          active: {
+            ...schedule,
+            transitionCurve: [
+              point(436, -1, 0, hour),
+              point(300, 0, hour),
+              point(250, 0, hour),
+              point(182, 0, hour, hour),
+              point(250, 0, hour),
+              point(300, 0, hour),
+              point(416, 0, hour, hour),
+              point(300, 0, hour),
+            ],
+          },
+        },
+      });
+      expect(page).toContain(
+        'class="limit-key"><i class="high"></i><i class="low"></i>Light limit</span>',
+      );
+      expect(page).toContain(
+        'points="0,3191 100,3191 200,2667 300,2000" class="solid high"',
+      );
+      expect(page).toContain(
+        'points="0,3596 100,3596 200,2667" class="limit low"',
+      );
+      expect(page).toContain(
+        'points="300,2000 400,505 500,505 600,2000" class="limit high"',
+      );
+      expect(page).toContain(
+        'points="700,2667 800,3596 900,3596 1000,2667" class="limit low"',
+      );
+      expect(
+        page.match(/<polyline points="[^"]*400,505 500,505/g),
+      ).toHaveLength(1);
+      expect(
+        page.match(/<polyline points="[^"]*800,3596 900,3596/g),
+      ).toHaveLength(1);
+    });
+
+    test("holds at the standard HomeKit limits stay solid", async () => {
+      const page = await renderDevice({
+        ...light,
+        light: {},
+        adaptiveLighting: {
+          homeKit: {},
+          active: {
+            ...schedule,
+            transitionCurve: [
+              point(500, 0, 0, hour),
+              point(140, 0, hour, hour),
+              point(500, 0, hour),
+            ],
+          },
+        },
+      });
+      expect(page).not.toContain('class="limit ');
+      expect(page).not.toContain('class="limit-key"');
+      expect(page).toContain(
+        '<polyline points="0,6000 250,6000 500,857 750,857 1000,6000"',
+      );
+    });
+
+    test("only the latest saved schedule sets the axis when all lights are inactive", async () => {
+      const page = await renderDevice(
+        ...[0, 1].map((i) => ({
+          ...light,
+          name: `Lamp ${String(i)}`,
+          adaptiveLighting: {
+            homeKit: {},
+            saved: {
+              schedule: {
+                ...schedule,
+                transitionStartMillis:
+                  schedule.transitionStartMillis + i * hour,
+              },
+            },
+          },
+        })),
+      );
+      expect(page).toContain(
+        "Saved · Lamp 1 · 2026-12-23 01:00:00 → 2026-12-23 05:00:00 UTC",
+      );
+      expect(page.match(/<polygon /g)).toHaveLength(1);
+      expect(page.match(/<h4>Saved hub schedule/g)).toHaveLength(2);
+    });
+
+    test("an inactive schedule and a stale target cannot extend a running schedule", async () => {
+      const page = await renderDevice(
+        {
+          ...light,
+          adaptiveLighting: {
+            homeKit: {},
+            active: schedule,
+            target: { at: schedule.transitionStartMillis, temperature: 350 },
+          },
+        },
+        {
+          ...light,
+          name: "Idle",
+          adaptiveLighting: {
+            homeKit: {},
+            saved: {
+              schedule: {
+                ...schedule,
+                transitionStartMillis:
+                  schedule.transitionStartMillis + 24 * hour,
+              },
+            },
+          },
+        },
+      );
+      expect(page).toContain("2026-12-23 00:00:00 → 2026-12-23 04:00:00 UTC");
+      expect(page).not.toContain('class="target"');
+      expect(page).not.toContain('class="latest"');
+      expect(page).toContain("Last target</dt><dd>2857 K (350 mireds)");
+    });
+
+    test("shows the light's actual transition and target in UTC", async () => {
+      const page = await renderDevice({
+        ...light,
+        adaptiveLighting: {
+          active: schedule,
+          target: {
+            temperature: 380,
+            at: schedule.transitionStartMillis + 1.5 * hour,
+          },
+          homeKit: { brightness: 5 },
+          request: { temperature: 380, shown: 375 },
+        },
+      });
+      const panel = page.split('<div class="device">', 1)[0]!;
+      expect(panel).toContain("Adaptive Lighting");
+      expect(panel).toContain("1 of 1 adaptive");
+      expect(panel).toContain("Nook &lt;&amp;&gt;");
+      expect(panel).toContain("wled/&lt;nook&gt;");
+      expect(panel).toContain("Mode</dt><dd>Automatic");
+      expect(panel).toContain("Device</dt><dd>wled");
+      expect(panel).toContain("on_off, color_temp, brightness, color_hs");
+      expect(panel).toContain('<strong class="power unknown">Unknown</strong>');
+      expect(panel).toContain('<td class="brightness">5%</td>');
+      expect(panel).toContain("2404–5495 K (182–416 mireds)");
+      expect(panel).toContain("White channels (K)</dt><dd>r: 5500");
+      expect(panel).toContain("White segments</dt><dd>[1,2]");
+      expect(panel).toContain("Color segments</dt><dd>[0]");
+      expect(panel).toContain("Gamma</dt><dd>2.2");
+      expect(panel).not.toContain("Fade while on");
+      expect(panel).toContain('<td class="reported">—</td>');
+      expect(panel).toContain("Shown on retry</dt><dd>2667 K (375 mireds)");
+      expect(panel).toContain("Update interval</dt><dd>45 s");
+      expect(panel).toContain("Notification threshold</dt><dd>120 s");
+      expect(panel).toContain("minBrightnessValue: 20");
+      expect(panel).toContain("maxBrightnessValue: 80");
+      expect(panel).toContain("Nook &lt;&amp;&gt; · 2632 K (380 mireds)");
+      expect(panel).toContain('datetime="2026-12-23T00:00:00.000Z"');
+      expect(panel).toContain('datetime="2026-12-23T04:00:00.000Z"');
+      expect(panel).toContain("transitionId</dt><dd>hub&lt;&amp;&gt;");
+      expect(panel).toContain("brightnessCharacteristicIID</dt><dd>20");
+      expect(panel).toContain("timeMillisOffset</dt><dd>3600000");
+      expect(panel).toContain("transitionStartBuffer</dt><dd>aa01");
+      expect(panel).toMatch(/0 +3600000 +400 +-1/);
+    });
+
+    test("keeps a saved curve in the details without marking a stale target", async () => {
+      const page = await renderDevice({
+        ...light,
+        availability: "offline",
+        state: { on: true, col: [0, 0, 255] },
+        adaptiveLighting: {
+          saved: { schedule },
+          target: {
+            temperature: 320,
+            at: schedule.transitionStartMillis + hour,
+          },
+          homeKit: { brightness: 95 },
+        },
+      });
+      expect(page).toContain("0 of 1 adaptive");
+      expect(page).toContain(
+        'class="mode">Inactive<small>Saved schedule</small>',
+      );
+      expect(page).toContain('<strong class="power offline">Offline</strong>');
+      expect(page).toContain('<td class="brightness">95%</td>');
+      expect(page).toContain('<td class="reported">color</td>');
+      expect(page).toContain("<h4>Saved hub schedule</h4>");
+      expect(page).toContain(
+        "Saved · Nook &lt;&amp;&gt; · 2026-12-23 00:00:00",
+      );
+      expect(page).toContain("<polyline");
+      expect(page).not.toContain('class="target"');
+      expect(page).toContain('<td class="target-temp">—</td>');
+    });
+
+    test("keeps an empty saved curve diagnosable", async () => {
+      const page = await renderDevice({
+        ...light,
+        adaptiveLighting: {
+          homeKit: {},
+          saved: { schedule: { ...schedule, transitionCurve: [] } },
+        },
+      });
+      expect(page).toContain("Cannot restore");
+      expect(page).toContain('<td class="brightness">—</td>');
+      expect(page).toContain("0 entries");
+      expect(page).toContain("No schedule to plot");
+      expect(page).not.toContain("<svg");
+    });
+
+    test("omits the graph if the saved start is outside the date range", async () => {
+      const page = await renderDevice({
+        ...light,
+        adaptiveLighting: {
+          homeKit: {},
+          saved: {
+            schedule: {
+              ...schedule,
+              transitionStartMillis: Number.MAX_SAFE_INTEGER,
+            },
+          },
+        },
+      });
+      expect(page).not.toContain("<svg");
+      expect(page).toContain("Start</dt><dd>—");
+      expect(page).not.toContain("NaN");
+    });
+  });
 
   describe("heated bedding", () => {
     const reported = (power: boolean, heatLevel: number, preheat = false) => ({
