@@ -506,12 +506,12 @@ function kelvin(mireds: number): number {
   return Math.round(1_000_000 / mireds);
 }
 
-function temperature(mireds: number | undefined): string {
+function temperature(mireds: number | undefined, stacked = false): string {
   if (mireds === undefined) return "—";
   const k = kelvin(mireds);
-  return Number.isFinite(k) && k > 0
-    ? `${String(k)} K (${String(mireds)} mireds)`
-    : String(mireds);
+  if (!Number.isFinite(k) || k <= 0) return String(mireds);
+  const raw = `(${String(mireds)} mireds)`;
+  return `${String(k)} K ${stacked ? `<small>${raw}</small>` : raw}`;
 }
 
 interface HomeKitRow {
@@ -805,7 +805,7 @@ function renderSchedule(lights: AdaptiveLight[]): string {
     </div>
     <div class="times">${times}</div>
   </div>
-  <div class="legend"><span class="high">${brightness("maxBrightnessValue")} brightness</span><span class="low">${brightness("minBrightnessValue")} brightness</span>${markers ? `<span>● Active targets</span><span class="clock">Latest ${utc(latest).slice(11)} UTC</span>` : ""}</div>`;
+  <div class="legend"><span class="high">${brightness("maxBrightnessValue")} brightness</span><span class="low">${brightness("minBrightnessValue")} brightness</span>${markers ? `<span>● Targets</span><span class="clock">Latest ${utc(latest).slice(11)} UTC</span>` : ""}</div>`;
 }
 
 function lightingFields(fields: Record<string, unknown>): string {
@@ -874,15 +874,16 @@ function renderAdaptiveLight(
           typeof reported?.color_temp === "number"
             ? reported.color_temp
             : undefined,
+          true,
         );
   const power =
     device.availability === "offline"
       ? "Offline"
       : reported?.on === undefined
-        ? "Power unknown"
+        ? "Unknown"
         : reported.on
-          ? "Light on"
-          : "Light off";
+          ? "On"
+          : "Off";
   const brightness = homeKit.brightness;
   const white = device.capabilities.includes("color_hs");
   const savedState = saved
@@ -932,17 +933,18 @@ function renderAdaptiveLight(
     saved && !isDeepStrictEqual(saved.schedule, active)
       ? scheduleDetails("Saved hub schedule", saved.schedule)
       : "";
-  return `<details id="schedule-${String(index)}">
-    <summary>
-      <span class="identity"><b>${escapeHtml(device.name)}</b>
-        <strong class="${active ? "active" : "inactive"}">${active ? "Active" : "Inactive"}</strong>
-        <small>${source} · ${power}${brightness === undefined ? "" : ` · ${String(brightness)}%`}</small>
-      </span>
-      <span><small>Target</small>${temperature(active ? target?.temperature : undefined)}</span>
-      <span><small>Reported</small>${reportedTemperature}</span>
-    </summary>
-    ${fields}${details}${savedDetails}
-  </details>`;
+  const id = `schedule-${String(index)}`;
+  return `<tbody>
+    <tr class="light">
+      <th scope="row"><details id="${id}"><summary aria-controls="${id}-details">${escapeHtml(device.name)}</summary></details></th>
+      <td><strong class="power ${power.toLowerCase()}">${power}</strong></td>
+      <td class="brightness">${brightness === undefined ? "—" : `${String(brightness)}%`}</td>
+      <td class="mode">${active ? "<b>Adaptive</b>" : "Inactive"}<small>${source}</small></td>
+      <td class="target-temp">${temperature(active ? target?.temperature : undefined, true)}</td>
+      <td class="reported">${reportedTemperature}</td>
+    </tr>
+    <tr class="settings" id="${id}-details"><td colspan="6">${fields}${details}${savedDetails}</td></tr>
+  </tbody>`;
 }
 
 function renderAdaptiveLighting(devices: DeviceStatus[]): string {
@@ -954,9 +956,12 @@ function renderAdaptiveLighting(devices: DeviceStatus[]): string {
   if (!lights.length) return "";
   const active = lights.filter(({ status }) => status.active).length;
   return `<section class="device lighting">
-    <div class="lighting-head"><h2>Adaptive Lighting</h2><span>${String(active)} of ${String(lights.length)} active</span></div>
+    <div class="lighting-head"><h2>Adaptive Lighting</h2><span>${String(active)} of ${String(lights.length)} adaptive</span></div>
     ${renderSchedule(lights)}
-    ${lights.map(renderAdaptiveLight).join("")}
+    <table aria-label="Adaptive Lighting by light">
+      <thead><tr><th scope="col">Light</th><th scope="col">Power</th><th scope="col">Brightness</th><th scope="col">Mode</th><th scope="col">Target</th><th scope="col">Reported</th></tr></thead>
+      ${lights.map(renderAdaptiveLight).join("")}
+    </table>
   </section>`;
 }
 
@@ -1108,7 +1113,8 @@ function renderStatusPage(data: StatusData): string {
   .device { background: #fff; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
   .device h2 { margin-top: 0; margin-bottom: 0.15rem; }
   .lighting { font-variant-numeric: tabular-nums; }
-  .lighting-head, .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; color: #526577; font-size: 0.875rem; }
+  .lighting-head, .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; }
+  .lighting-head span { color: #526577; font-size: 0.875rem; }
   .lighting-head span, .clock { margin-left: auto; }
   .schedule-range { font-size: 0.85rem; color: #526577; overflow-wrap: anywhere; }
   .schedule { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 0.55rem 1rem; margin: 1.5rem 1.2rem 0.75rem 0; font-size: 0.78rem; text-align: right; color: #526577; }
@@ -1123,26 +1129,44 @@ function renderStatusPage(data: StatusData): string {
   .legend { margin-bottom: 1rem; font-size: 0.82rem; color: #233b54; }
   .high::before, .low::before { content: ""; display: inline-block; width: 1.3em; vertical-align: middle; border-top: 3px solid #2771a7; margin-right: 0.45em; }
   .low::before { border-color: #bb5615; }
-  .lighting details { border-top: 1px solid #e4e7ea; }
-  .lighting summary { cursor: pointer; display: grid; grid-template-columns: 0.6rem 1.5fr 1fr 1fr; align-items: center; gap: 0.75rem; padding: 0.85rem 0; color: #233b54; font-size: 0.9rem; }
-  .lighting summary::before { content: ""; width: 0.4rem; height: 0.4rem; border: solid #526577; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+  .lighting table { table-layout: fixed; width: 100%; text-align: left; font-family: inherit; color: #233b54; }
+  .lighting thead { color: #526577; background: #f4f7fa; font-size: 0.8rem; }
+  .lighting th, .lighting td { padding: 0.65rem 0.4rem; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .lighting thead th:first-child { width: 26%; }
+  .lighting thead th:nth-child(2) { width: 5rem; }
+  .lighting thead th:nth-child(3), .brightness { text-align: center; }
+  .light { position: relative; border-top: 1px solid #e4e7ea; }
+  .light:hover { background: #f6f8fa; }
+  .lighting summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; font-size: 0.95rem; }
+  .lighting summary::-webkit-details-marker { display: none; }
+  .lighting summary::before { content: ""; flex: none; width: 0.4rem; height: 0.4rem; border: solid #526577; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+  .lighting summary::after { content: ""; position: absolute; inset: 0; }
   .lighting details[open] summary::before { transform: rotate(45deg); }
-  .lighting summary:hover { background: #f6f8fa; }
-  .lighting summary small { display: block; font-size: 0.8rem; color: #526577; }
-  .lighting .identity { overflow-wrap: anywhere; line-height: 1.6; }
-  .lighting .identity b { font-size: 1.02rem; }
-  .lighting strong { padding: 0.12rem 0.45rem; border-radius: 4px; margin-left: 0.25rem; font-size: 0.78rem; }
-  .lighting .active { color: #11623f; background: #dff6e9; }
-  .lighting .inactive { color: #545d66; background: #eef0f2; }
+  .lighting tbody:not(:has(details[open])) .settings { display: none; }
+  .light small { display: block; color: #526577; font-size: 0.78rem; margin-top: 0.1rem; }
+  .power { display: inline-flex; gap: 0.35rem; align-items: center; padding: 0.18rem 0.5rem; border-radius: 1rem; font-size: 0.8rem; color: #485666; background: #eef1f4; }
+  .power::before { content: ""; width: 0.42rem; height: 0.42rem; border: 1px solid; border-radius: 50%; }
+  .power.on { color: #11623f; background: #dff6e9; }
+  .power.on::before { background: currentColor; }
+  .power.offline, .power.unknown { color: #874500; background: #fff1d9; }
+  .power.offline::before, .power.unknown::before { display: none; }
+  .mode b { color: #225e90; }
   .lighting dl { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); font-size: 0.85rem; overflow-wrap: anywhere; }
   .lighting dt, .lighting dd { padding: 0.22rem 0; margin: 0; border-bottom: 1px solid #eee; }
   .lighting dt { color: #546474; padding-right: 0.5rem; }
   .lighting dd, .lighting pre { font: 0.85rem monospace; white-space: pre-wrap; }
   .lighting pre { white-space: pre; overflow: auto; padding: 0.5rem; background: #f6f8fa; line-height: 1.5; }
   @media (max-width: 680px) {
-    .lighting summary { grid-template-columns: 0.5rem 1fr 1fr; gap: 0.5rem; }
-    .lighting .identity { grid-column: 2 / -1; }
-    .lighting .identity + span { grid-column: 2; }
+    .lighting table, .lighting thead, .lighting tbody, .settings, .settings td { display: block; }
+    .lighting thead tr, .light { display: grid; grid-template-columns: auto 1fr 28% 28%; align-items: center; padding: 0.45rem 0; }
+    .lighting th, .lighting td { padding: 0.15rem 0.2rem; }
+    .lighting thead th:first-child, .light th, .light .mode { grid-column: 1 / 3; width: auto; }
+    .lighting thead th:nth-child(n+2):nth-child(-n+4) { position: absolute; clip-path: inset(50%); }
+    .light .target-temp { grid-column: 3; grid-row: 1 / 4; }
+    .light .reported { grid-column: 4; grid-row: 1 / 4; }
+    .light .brightness { text-align: left; }
+    .light small { font-size: 0.73rem; }
+    .light .mode { font-size: 0.8rem; }
     .legend { justify-content: space-between; gap: 0.4rem; }
     .clock { margin: 0; }
     .lighting dl { grid-template-columns: 40% 60%; }

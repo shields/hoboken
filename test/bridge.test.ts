@@ -4949,8 +4949,8 @@ describe("Adaptive Lighting", () => {
         await fetch(`http://127.0.0.1:${String(lamp.metricsPort)}/`)
       ).text();
       const panel = page.split('<div class="device">', 1)[0]!;
-      expect(panel).toContain("0 of 1 active");
-      expect(panel).toContain("<b>Lamp</b>");
+      expect(panel).toContain("0 of 1 adaptive");
+      expect(panel).toContain(">Lamp</summary>");
       expect(panel).toContain("No schedule");
       expect(panel).toContain("Siri’s white</dt><dd>Unavailable");
       expect(panel).not.toContain("Switch");
@@ -6558,9 +6558,10 @@ describe("Adaptive Lighting", () => {
         lamp.report(OFF);
         const next = await openEvents(lamp.metricsPort!, events.signal);
         const initial = await next();
-        expect(initial).toContain("0 of 1 active");
+        expect(initial).toContain("0 of 1 adaptive");
         expect(initial).toContain("No schedule to plot");
-        expect(initial).toContain("Light off · 100%");
+        expect(initial).toContain('<strong class="power off">Off</strong>');
+        expect(initial).toContain('<td class="brightness">100%</td>');
         expect(initial).toContain(
           "3226 K (310 mireds) without a restorable schedule",
         );
@@ -6570,10 +6571,15 @@ describe("Adaptive Lighting", () => {
           intervalMs: 10000,
         });
         const running = await next();
-        expect(running).toContain("1 of 1 active");
-        expect(running).toContain("Home hub");
-        expect(running).toContain("Target</small>2857 K (350 mireds)");
-        expect(running).toContain("Reported</small>3333 K (300 mireds)");
+        expect(running).toContain("1 of 1 adaptive");
+        expect(running).toContain('<strong class="power off">Off</strong>');
+        expect(running).toContain("<b>Adaptive</b><small>Home hub</small>");
+        expect(running).toContain(
+          '<td class="target-temp">2857 K <small>(350 mireds)</small></td>',
+        );
+        expect(running).toContain(
+          '<td class="reported">3333 K <small>(300 mireds)</small></td>',
+        );
         expect(running).toContain("Sent while off</dt><dd>2857 K (350 mireds)");
         expect(running).toContain("Saved hub schedule</dt><dd>Daily loop");
         expect(running).toContain(HUB_CONTEXT.toString("hex"));
@@ -6591,17 +6597,17 @@ describe("Adaptive Lighting", () => {
 
         await hubStopsAdaptiveLighting(lamp.accessory);
         const stopped = await next();
-        expect(stopped).toContain("0 of 1 active");
+        expect(stopped).toContain("0 of 1 adaptive");
         expect(stopped).toContain("Saved schedule");
-        expect(stopped).toContain("Target</small>—");
+        expect(stopped).toContain('<td class="target-temp">—</td>');
         expect(stopped).toContain("Last target</dt><dd>2857 K (350 mireds)");
         expect(stopped).not.toContain('class="target"');
         expect(stopped).toContain("<polyline");
 
         await request(lamp.characteristic, WHITE);
         const restored = await next();
-        expect(restored).toContain("1 of 1 active");
-        expect(restored).toContain("Restored ·");
+        expect(restored).toContain("1 of 1 adaptive");
+        expect(restored).toContain("<b>Adaptive</b><small>Restored</small>");
         expect(restored).toContain("<h4>Active schedule</h4>");
         expect(restored).toContain("<h4>Saved hub schedule</h4>");
         expect(restored).toContain(
@@ -6625,22 +6631,27 @@ describe("Adaptive Lighting", () => {
         const next = await openEvents(lamp.metricsPort!, events.signal);
         await next();
         await lamp.start();
-        expect(await next()).toContain("Target</small>2857 K (350 mireds)");
+        expect(await next()).toContain(
+          '<td class="target-temp">2857 K <small>(350 mireds)</small></td>',
+        );
         lamp.report({ brightness: 127, color_temp: 320 });
         const page = await next();
-        expect(page).toContain("Light on · 100%");
+        expect(page).toContain('<strong class="power on">On</strong>');
+        expect(page).toContain('<td class="brightness">100%</td>');
         expect(page).toContain("Held brightness (%)</dt><dd>50");
         expect(page).toContain("Last request</dt><dd>2857 K (350 mireds)");
-        expect(page).toContain("Reported</small>3125 K (320 mireds)");
+        expect(page).toContain(
+          '<td class="reported">3125 K <small>(320 mireds)</small></td>',
+        );
         expect(page).toContain("Saved hub schedule</dt><dd>Cannot restore");
         expect(page).toContain("Fade while on</dt><dd>5 s");
         expect(page).toContain("Brightness settling</dt><dd>3000 ms");
         expect(page).toContain("Write confirmation</dt><dd>2000 ms");
         await hubStopsAdaptiveLighting(lamp.accessory);
-        expect(await next()).toContain("0 of 1 active");
+        expect(await next()).toContain("0 of 1 adaptive");
         jest.advanceTimersByTime(BRIGHTNESS_SETTLE_MS);
         const settled = await next();
-        expect(settled).toContain("Light on · 50%");
+        expect(settled).toContain('<td class="brightness">50%</td>');
         expect(settled).toContain("Held brightness (%)</dt><dd>—");
       } finally {
         events.abort();

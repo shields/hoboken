@@ -31,11 +31,12 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
   () => {
     test("the schedule fits a phone and its details stay open across live updates", async () => {
       const data = structuredClone(fixtureData);
+      data.devices[0]!.name = "Downstairs Bathroom";
       const browser = await chromium.launch({ args: ["--no-sandbox"] });
       const ms = startMetricsServer(0, new Registry(), "127.0.0.1", () => data);
       try {
         const page = await browser.newPage({
-          viewport: { width: 375, height: 800 },
+          viewport: { width: 800, height: 800 },
           timezoneId: "America/Los_Angeles",
           locale: "en-US",
         });
@@ -46,7 +47,46 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
         await page.goto(`http://127.0.0.1:${String(addr.port)}/`);
         await page.waitForFunction("src.readyState === EventSource.OPEN");
         const panel = page.locator(".lighting");
-        await panel.locator("summary", { hasText: "Living Room" }).click();
+        const table = panel.getByRole("table", {
+          name: "Adaptive Lighting by light",
+        });
+        expect(await table.getByRole("columnheader").allTextContents()).toEqual(
+          ["Light", "Power", "Brightness", "Mode", "Target", "Reported"],
+        );
+        expect(await table.getByRole("rowheader").count()).toBe(2);
+        expect(
+          await panel
+            .locator("h2")
+            .evaluate((el) => getComputedStyle(el).color),
+        ).toBe(
+          await page
+            .locator(".device:not(.lighting) h2")
+            .first()
+            .evaluate((el) => getComputedStyle(el).color),
+        );
+        const light = table.locator("tbody", {
+          hasText: "Downstairs Bathroom",
+        });
+        const settings = light.locator(".settings");
+        expect(await settings.isVisible()).toBe(false);
+        await page.setViewportSize({ width: 375, height: 800 });
+        for (const column of ["Target", "Reported"]) {
+          const header = table.getByRole("columnheader", { name: column });
+          const cells = table.locator(
+            column === "Target" ? ".target-temp" : ".reported",
+          );
+          const left = await header.evaluate(
+            (el) => el.getBoundingClientRect().left,
+          );
+          expect(
+            await cells.evaluateAll((els) =>
+              els.map((el) => el.getBoundingClientRect().left),
+            ),
+          ).toEqual([left, left]);
+        }
+        await light.locator("summary").click();
+        expect(await settings.isVisible()).toBe(true);
+        expect(await table.locator(".settings:visible").count()).toBe(1);
         expect(
           await panel.evaluate((el) => el.scrollWidth <= el.clientWidth),
         ).toBe(true);
@@ -100,6 +140,8 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
               .isVisible(),
           ).toBe(true);
         }
+        await light.locator("summary").press("Enter");
+        expect(await settings.isVisible()).toBe(false);
       } finally {
         await browser.close();
         await ms.close();

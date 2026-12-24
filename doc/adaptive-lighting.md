@@ -19,16 +19,20 @@ It sends an absolute start time and a series of moves and holds in
 milliseconds. It sends no time zone.
 
 Each band joins the temperatures at the schedule's minimum and maximum
-brightness, limited to the light's range. Each dot marks the light's last
-target. To place it on the schedule's timeline, the page subtracts
+brightness, limited to the light's range. Where two lights have different
+limits, their lines can separate. A light that can go no warmer than 2404 K
+(416 mireds) draws a horizontal line while other lights reach 2000 K.
+
+Each dot marks a light's last target. To place it on the schedule's
+timeline, the page subtracts
 `timeMillisOffset` from the bridge's calculation time, just as HAP-NodeJS
 does when it looks up a transition. The dashed line marks the latest target.
 When no schedule is active, the chart shows the most recent saved hub
 schedule, if any.
 
-The rows below the chart show each light's target and reported temperature in
-kelvins, with mireds in parentheses. **Active** means the controller has a
-schedule. The light can be off or offline while the schedule runs.
+The table lists power, HomeKit brightness and mode separately. **Adaptive**
+means the controller has a running schedule, even if the light is off or
+offline. **Target** and **Reported** show kelvins with mireds in parentheses.
 **Reported** comes from the cached device state and can lag the target,
 especially while a Zigbee2MQTT light is off.
 

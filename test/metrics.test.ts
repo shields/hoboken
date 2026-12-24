@@ -1643,7 +1643,7 @@ describe("status page (GET /)", () => {
           },
         })),
       );
-      expect(page).toContain("2 of 2 active");
+      expect(page).toContain("2 of 2 adaptive");
       expect(page.match(/<svg /g)).toHaveLength(1);
       expect(page.match(/class="target"/g)).toHaveLength(2);
       expect(page).toContain("<span>6000 K</span>");
@@ -1739,20 +1739,21 @@ describe("status page (GET /)", () => {
       });
       const panel = page.split('<div class="device">', 1)[0]!;
       expect(panel).toContain("Adaptive Lighting");
-      expect(panel).toContain("1 of 1 active");
+      expect(panel).toContain("1 of 1 adaptive");
       expect(panel).toContain("Nook &lt;&amp;&gt;");
       expect(panel).toContain("wled/&lt;nook&gt;");
       expect(panel).toContain("Mode</dt><dd>Automatic");
       expect(panel).toContain("Device</dt><dd>wled");
       expect(panel).toContain("on_off, color_temp, brightness, color_hs");
-      expect(panel).toContain("Power unknown · 5%");
+      expect(panel).toContain('<strong class="power unknown">Unknown</strong>');
+      expect(panel).toContain('<td class="brightness">5%</td>');
       expect(panel).toContain("2404–5495 K (182–416 mireds)");
       expect(panel).toContain("White channels (K)</dt><dd>r: 5500");
       expect(panel).toContain("White segments</dt><dd>[1,2]");
       expect(panel).toContain("Color segments</dt><dd>[0]");
       expect(panel).toContain("Gamma</dt><dd>2.2");
       expect(panel).not.toContain("Fade while on");
-      expect(panel).toContain("Reported</small>—");
+      expect(panel).toContain('<td class="reported">—</td>');
       expect(panel).toContain("Shown on retry</dt><dd>2667 K (375 mireds)");
       expect(panel).toContain("Update interval</dt><dd>45 s");
       expect(panel).toContain("Notification threshold</dt><dd>120 s");
@@ -1782,16 +1783,20 @@ describe("status page (GET /)", () => {
           homeKit: { brightness: 95 },
         },
       });
-      expect(page).toContain("0 of 1 active");
-      expect(page).toContain("Offline · 95%");
-      expect(page).toContain("Reported</small>color");
+      expect(page).toContain("0 of 1 adaptive");
+      expect(page).toContain(
+        'class="mode">Inactive<small>Saved schedule</small>',
+      );
+      expect(page).toContain('<strong class="power offline">Offline</strong>');
+      expect(page).toContain('<td class="brightness">95%</td>');
+      expect(page).toContain('<td class="reported">color</td>');
       expect(page).toContain("<h4>Saved hub schedule</h4>");
       expect(page).toContain(
         "Saved · Nook &lt;&amp;&gt; · 2026-12-23 00:00:00",
       );
       expect(page).toContain("<polyline");
       expect(page).not.toContain('class="target"');
-      expect(page).toContain("Target</small>—");
+      expect(page).toContain('<td class="target-temp">—</td>');
     });
 
     test("keeps an empty saved curve diagnosable", async () => {
@@ -1803,6 +1808,7 @@ describe("status page (GET /)", () => {
         },
       });
       expect(page).toContain("Cannot restore");
+      expect(page).toContain('<td class="brightness">—</td>');
       expect(page).toContain("0 entries");
       expect(page).toContain("No schedule to plot");
       expect(page).not.toContain("<svg");

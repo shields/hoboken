@@ -106,8 +106,8 @@ export const fixtureData: StatusData = {
       topic: "desk_lamp",
       type: "z2m",
       capabilities: ["on_off", "brightness", "color_temp"],
-      state: { state: "ON", brightness: 127 },
-      adaptiveLighting: { homeKit: { on: true, brightness: 50 } },
+      state: { state: "OFF", brightness: 127 },
+      adaptiveLighting: { homeKit: { on: false, brightness: 50 } },
     },
     {
       name: "Kitchen Pendant",
