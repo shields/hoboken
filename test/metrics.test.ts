@@ -1667,6 +1667,86 @@ describe("status page (GET /)", () => {
       expect(page).toContain("<span>22:17</span>");
       expect(page).toContain("<span>00:47</span>");
       expect(page).toContain("<span>03:17</span>");
+      expect(page).not.toContain('class="limit ');
+      expect(page).not.toContain('class="limit-key"');
+    });
+
+    const point = (
+      temperature: number,
+      brightnessAdjustmentFactor: number,
+      transitionTime: number,
+      duration = 0,
+    ) => ({
+      temperature,
+      brightnessAdjustmentFactor,
+      transitionTime,
+      duration,
+    });
+
+    test("a device limit dots the approach, hold and departure, once where both curves meet", async () => {
+      const page = await renderDevice({
+        ...light,
+        adaptiveLighting: {
+          homeKit: {},
+          active: {
+            ...schedule,
+            transitionCurve: [
+              point(436, -1, 0, hour),
+              point(300, 0, hour),
+              point(250, 0, hour),
+              point(182, 0, hour, hour),
+              point(250, 0, hour),
+              point(300, 0, hour),
+              point(416, 0, hour, hour),
+              point(300, 0, hour),
+            ],
+          },
+        },
+      });
+      expect(page).toContain(
+        'class="limit-key"><i class="high"></i><i class="low"></i>Light limit</span>',
+      );
+      expect(page).toContain(
+        'points="0,3191 100,3191 200,2667 300,2000" class="solid high"',
+      );
+      expect(page).toContain(
+        'points="0,3596 100,3596 200,2667" class="limit low"',
+      );
+      expect(page).toContain(
+        'points="300,2000 400,505 500,505 600,2000" class="limit high"',
+      );
+      expect(page).toContain(
+        'points="700,2667 800,3596 900,3596 1000,2667" class="limit low"',
+      );
+      expect(
+        page.match(/<polyline points="[^"]*400,505 500,505/g),
+      ).toHaveLength(1);
+      expect(
+        page.match(/<polyline points="[^"]*800,3596 900,3596/g),
+      ).toHaveLength(1);
+    });
+
+    test("holds at the standard HomeKit limits stay solid", async () => {
+      const page = await renderDevice({
+        ...light,
+        light: {},
+        adaptiveLighting: {
+          homeKit: {},
+          active: {
+            ...schedule,
+            transitionCurve: [
+              point(500, 0, 0, hour),
+              point(140, 0, hour, hour),
+              point(500, 0, hour),
+            ],
+          },
+        },
+      });
+      expect(page).not.toContain('class="limit ');
+      expect(page).not.toContain('class="limit-key"');
+      expect(page).toContain(
+        '<polyline points="0,6000 250,6000 500,857 750,857 1000,6000"',
+      );
     });
 
     test("only the latest saved schedule sets the axis when all lights are inactive", async () => {

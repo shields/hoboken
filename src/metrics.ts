@@ -37,6 +37,8 @@ import {
 import type { UsableHeatedBeddingState } from "./heated-bedding-source.ts";
 import {
   clampColorTemp,
+  COLOR_TEMP_MAX,
+  COLOR_TEMP_MIN,
   colorTempRange,
   DEFAULT_WHITE_COLOR_TEMP,
   type HomeKitState,
@@ -692,14 +694,14 @@ function scheduleSeries({ device, status }: AdaptiveLight) {
   const points = knots(schedule.transitionCurve).map(
     ({ time, temperature, factor }) => {
       const at = (brightness: number) =>
-        kelvin(
-          Math.max(
-            cool,
-            Math.min(warm, Math.round(temperature + factor * brightness)),
-          ),
+        Math.max(
+          cool,
+          Math.min(warm, Math.round(temperature + factor * brightness)),
         );
       return {
         time: start + time,
+        temperature,
+        factor,
         low: at(range.minBrightnessValue),
         high: at(range.maxBrightnessValue),
       };
@@ -719,6 +721,8 @@ function scheduleSeries({ device, status }: AdaptiveLight) {
     start,
     end,
     points,
+    cool,
+    warm,
     range,
     active: !!status.active,
     target:
@@ -746,7 +750,9 @@ function renderSchedule(lights: AdaptiveLight[]): string {
     Math.ceil(
       Math.max(
         5000,
-        ...plotted.flatMap((s) => s.points.map((p) => Math.max(p.low, p.high))),
+        ...plotted.flatMap((s) =>
+          s.points.map((p) => kelvin(Math.min(p.low, p.high))),
+        ),
         ...targets.map((t) => kelvin(t.mireds)),
       ) / 1000,
     ) * 1000;
@@ -755,32 +761,62 @@ function renderSchedule(lights: AdaptiveLight[]): string {
     { length: span / 1000 + 1 },
     (_, i) => top - 1000 * i,
   );
-  const curves = plotted.map(({ name, points }) => {
-    const line = (level: "low" | "high") =>
-      points.map(
-        (p) => `${String(1000 * x(p.time))},${String(top - p[level])}`,
+  const y = (mireds: number) => top - kelvin(mireds);
+  const bands: string[] = [];
+  const lines: string[] = [];
+  const limitKeys = new Set<string>();
+  for (const { name, points, range, cool, warm } of plotted) {
+    const label = escapeHtml(name);
+    lines.push(
+      `<g data-light="${label}" data-cool="${String(cool)}" data-warm="${String(warm)}">`,
+    );
+    const line = (level: "low" | "high") => {
+      const brightness =
+        level === "low" ? range.minBrightnessValue : range.maxBrightnessValue;
+      const coords = points.map(
+        (p) => `${String(1000 * x(p.time))},${String(y(p[level]))}`,
       );
-    return { name, low: line("low"), high: line("high") };
-  });
-  const bands = curves
-    .map(
-      ({ low, high }) =>
-        `<polygon points="${[...low, ...high.toReversed()].join(" ")}" fill="url(#band)"/>`,
-    )
-    .join("");
-  const lines = curves
-    .map(
-      ({ name, low, high }) =>
-        `<g><title>${escapeHtml(name)}</title>
-      <polyline points="${high.join(" ")}" stroke="#2771a7" vector-effect="non-scaling-stroke"/>
-      <polyline points="${low.join(" ")}" stroke="#bb5615" vector-effect="non-scaling-stroke"/>
-    </g>`,
-    )
-    .join("");
+      const holds = points.map((p, i) => {
+        if (p[level] !== points[i + 1]?.[level]) return;
+        if (p[level] === warm && warm < COLOR_TEMP_MAX) return "low";
+        if (p[level] === cool && cool > COLOR_TEMP_MIN) return "high";
+        return;
+      });
+      const segments = points.slice(0, -1).map((a, i) => {
+        const hold = holds[i] ?? holds[i - 1] ?? holds[i + 1];
+        if (!hold) return "solid";
+        const b = points[i + 1];
+        return level !== hold && a.low === a.high && b?.low === b?.high
+          ? "skip"
+          : "limit";
+      });
+      let from = 0;
+      for (const [i, kind] of segments.entries()) {
+        if (kind === segments[i + 1]) continue;
+        if (kind !== "skip") {
+          if (kind === "limit") limitKeys.add(`<i class="${level}"></i>`);
+          const values = points
+            .slice(from, i + 2)
+            .map((p) => p.temperature + p.factor * brightness);
+          lines.push(
+            `<polyline points="${coords.slice(from, i + 2).join(" ")}" class="${kind} ${level}" data-brightness="${String(brightness)}" data-mireds="${values.join(",")}" vector-effect="non-scaling-stroke"/>`,
+          );
+        }
+        from = i + 1;
+      }
+      return coords;
+    };
+    const high = line("high");
+    const low = line("low");
+    lines.push("</g>");
+    bands.push(
+      `<polygon points="${[...low, ...high.toReversed()].join(" ")}" fill="url(#band)"/>`,
+    );
+  }
   const markers = targets
     .map(
       ({ name, at, mireds }) =>
-        `<i class="target" style="left:${String(100 * x(at))}%;top:${String((100 * (top - kelvin(mireds))) / span)}%" title="${escapeHtml(name)} · ${temperature(mireds)} · ${utc(at)} UTC"></i>`,
+        `<i class="target" style="left:${String(100 * x(at))}%;top:${String((100 * y(mireds)) / span)}%" title="${escapeHtml(name)} · ${temperature(mireds)} · ${utc(at)} UTC"></i>`,
     )
     .join("");
   const latest = Math.max(...targets.map((t) => t.at));
@@ -795,17 +831,18 @@ function renderSchedule(lights: AdaptiveLight[]): string {
   return `<div class="schedule-range">${active.length ? "" : `Saved · ${escapeHtml(first.name)} · `}${utc(start)} → ${utc(end)} UTC</div>
   <div class="schedule">
     <div class="scale">${ticks.map((k) => `<span>${String(k)} K</span>`).join("")}</div>
-    <div class="plot">
+    <div class="plot" data-start="${String(start)}" data-end="${String(end)}">
       <svg viewBox="0 0 1000 ${String(span)}" preserveAspectRatio="none" role="img" aria-label="Adaptive Lighting schedules in kelvins, UTC">
         <linearGradient id="band" gradientUnits="userSpaceOnUse" x2="0" y1="${String(top - 5000)}" y2="${String(span)}"><stop stop-color="#88c8fa"/><stop offset=".55" stop-color="#ffe3a6"/><stop offset="1" stop-color="#f9a467"/></linearGradient>
         <path d="${ticks.map((k) => `M0 ${String(top - k)}H1000`).join("")}${[250, 500, 750].map((v) => `M${String(v)} 0V${String(span)}`).join("")}" stroke="#dfe5e9" vector-effect="non-scaling-stroke"/>
-        ${bands}${lines}
+        ${bands.join("")}${lines.join("")}
       </svg>
       ${markers ? `<i class="latest" style="left:${String(100 * x(latest))}%"></i>${markers}` : ""}
+      <div class="reading" role="tooltip" hidden></div>
     </div>
     <div class="times">${times}</div>
   </div>
-  <div class="legend"><span class="high">${brightness("maxBrightnessValue")} brightness</span><span class="low">${brightness("minBrightnessValue")} brightness</span>${markers ? `<span>● Targets</span><span class="clock">Latest ${utc(latest).slice(11)} UTC</span>` : ""}</div>`;
+  <div class="legend"><span class="high">${brightness("maxBrightnessValue")} brightness</span><span class="low">${brightness("minBrightnessValue")} brightness</span>${limitKeys.size ? `<span class="limit-key">${[...limitKeys].join("")}Light limit</span>` : ""}${markers ? `<span>● Targets</span><span class="clock">Latest ${utc(latest).slice(11)} UTC</span>` : ""}</div>`;
 }
 
 function lightingFields(fields: Record<string, unknown>): string {
@@ -1121,14 +1158,20 @@ function renderStatusPage(data: StatusData): string {
   .scale, .times { display: flex; justify-content: space-between; }
   .scale { flex-direction: column; margin: -0.55rem 0; }
   .times { grid-column: 2; margin: 0 -1.4em; }
-  .plot { position: relative; height: 9rem; }
+  .plot { position: relative; height: 9rem; cursor: crosshair; }
   .plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
-  .plot polyline { fill: none; stroke-width: 2px; }
+  .plot polyline { fill: none; stroke: currentColor; stroke-width: 2px; }
   .latest { position: absolute; top: 0; bottom: 0; border-left: 1px dashed #233b54; }
   .target { position: absolute; transform: translate(-50%, -50%); width: 0.55rem; height: 0.55rem; border: 2px solid white; border-radius: 50%; background: #233b54; }
   .legend { margin-bottom: 1rem; font-size: 0.82rem; color: #233b54; }
-  .high::before, .low::before { content: ""; display: inline-block; width: 1.3em; vertical-align: middle; border-top: 3px solid #2771a7; margin-right: 0.45em; }
-  .low::before { border-color: #bb5615; }
+  .legend span.high::before, .legend span.low::before, .limit-key i { content: ""; display: inline-block; width: 1.3em; vertical-align: middle; border-top: 3px solid currentColor; margin-right: 0.45em; }
+  .solid.high, .legend span.high::before { color: #2771a7; }
+  .solid.low, .legend span.low::before { color: #bb5615; }
+  .limit.high, .limit-key .high { color: #5998c9; }
+  .limit.low, .limit-key .low { color: #d67549; }
+  .limit { stroke-dasharray: 0.1 4; stroke-linecap: round; }
+  .limit-key i { border-top: 2px dotted currentColor; }
+  .reading { position: absolute; z-index: 1; pointer-events: none; box-sizing: border-box; width: max-content; max-width: min(100%, 18rem); padding: 0.45rem 0.65rem; border-radius: 6px; background: #19324b; color: white; text-align: left; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
   .lighting table { table-layout: fixed; width: 100%; text-align: left; font-family: inherit; color: #233b54; }
   .lighting thead { color: #526577; background: #f4f7fa; font-size: 0.8rem; }
   .lighting th, .lighting td { padding: 0.65rem 0.4rem; border: 0; white-space: normal; overflow-wrap: anywhere; }
@@ -1217,10 +1260,58 @@ function msUntilChange(ms) {
   if (Math.floor(s / 3600) < 24) return 60000 - (ms % 60000);
   return 3600000 - (ms % 3600000);
 }
+function scheduleHover(plot) {
+  const tip = plot.querySelector(".reading");
+  const view = plot.querySelector("svg").viewBox.baseVal;
+  const start = Number(plot.dataset.start);
+  const end = Number(plot.dataset.end);
+  const lines = Array.from(plot.querySelectorAll("polyline"), line => ({
+    points: Array.from(line.points),
+    mireds: line.dataset.mireds.split(",").map(Number),
+    brightness: line.dataset.brightness,
+    limited: line.classList.contains("limit"),
+    ...line.parentElement.dataset,
+  }));
+  plot.onpointerleave = () => { tip.hidden = true; };
+  plot.onpointerenter = plot.onpointermove = ({clientX, clientY, target}) => {
+    const box = plot.getBoundingClientRect();
+    const left = clientX - box.left;
+    const top = clientY - box.top;
+    const fraction = Math.max(0, Math.min(1, left / box.width));
+    const x = fraction * view.width;
+    let reading;
+    let distance = 8;
+    for (const line of lines) {
+      const { points, mireds } = line;
+      if (x < points[0].x) continue;
+      const i = points.findIndex((p, index) => index > 0 && p.x >= x);
+      if (i < 0) continue;
+      const a = points[i - 1], b = points[i];
+      const t = a.x === b.x ? 1 : (x - a.x) / (b.x - a.x);
+      const y = (a.y + t * (b.y - a.y)) * box.height / view.height;
+      if (Math.abs(top - y) >= distance) continue;
+      distance = Math.abs(top - y);
+      const value = Math.round(mireds[i - 1] + t * (mireds[i] - mireds[i - 1]));
+      const m = Math.max(line.cool, Math.min(line.warm, value));
+      const label = line.limited && (m === Number(line.cool) || m === Number(line.warm))
+        ? "Light limit" : line.brightness + "% brightness";
+      reading = line.light + " · " + label + "\\n" +
+        Math.round(1000000 / m) + " K (" + m + " mireds)";
+    }
+    tip.hidden = !reading || target.matches(".target");
+    if (tip.hidden) return;
+    const time = new Date(start + fraction * (end - start)).toISOString().slice(0, 19).replace("T", " ");
+    tip.textContent = reading + "\\n" + time + " UTC";
+    tip.style.left = Math.max(0, Math.min(left - tip.offsetWidth / 2, box.width - tip.offsetWidth)) + "px";
+    tip.style.top = (top < tip.offsetHeight + 12 ? top + 12 : top - tip.offsetHeight - 12) + "px";
+  };
+}
 var timers = []; // declared here, cleared in scheduleUpdates below
 function scheduleUpdates() {
   for (var i = 0; i < timers.length; i++) clearTimeout(timers[i]); // clear all pending
   timers = [];
+  const plot = document.querySelector(".plot");
+  if (plot) scheduleHover(plot);
   var els = document.querySelectorAll("[data-ts]");
   for (var j = 0; j < els.length; j++) {
     (function(el) {

@@ -120,8 +120,31 @@ export const fixtureData: StatusData = {
       name: "LED Strip",
       topic: "wled/living-room",
       type: "wled",
-      capabilities: ["on_off", "brightness", "color_hs"],
-      state: { on: true, bri: 200, col: [255, 128, 0] },
+      capabilities: ["on_off", "brightness", "color_temp", "color_hs"],
+      light: {
+        colorSegments: [0],
+        whiteSegments: [1, 2],
+        whiteChannels: { r: 5500, g: 2400, b: 5500, w: 2400 },
+      },
+      state: { on: false, bri: 26, col: [166, 255, 166, 255] },
+      adaptiveLighting: {
+        active: {
+          ...schedule,
+          transitionCurve: [
+            point(416, 0, 0, 5.5),
+            point(416.44, -0.044, 0.5),
+            ...schedule.transitionCurve.slice(2, 7),
+            point(420.33, -0.433, 2),
+            point(416, 0, 1.5),
+            point(416, 0, 2.5),
+          ],
+        },
+        homeKit: { on: false, brightness: 10, color_temp: 340 },
+        target: {
+          temperature: 340,
+          at: schedule.transitionStartMillis + 16 * hour,
+        },
+      },
     },
     {
       name: "Ceiling Fan",

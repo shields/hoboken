@@ -53,7 +53,7 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
         expect(await table.getByRole("columnheader").allTextContents()).toEqual(
           ["Light", "Power", "Brightness", "Mode", "Target", "Reported"],
         );
-        expect(await table.getByRole("rowheader").count()).toBe(2);
+        expect(await table.getByRole("rowheader").count()).toBe(3);
         expect(
           await panel
             .locator("h2")
@@ -69,6 +69,61 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
         });
         const settings = light.locator(".settings");
         expect(await settings.isVisible()).toBe(false);
+        const plot = panel.locator(".plot");
+        const tip = plot.getByRole("tooltip", { includeHidden: true });
+        const hover = async (fraction: number, kelvins: number) => {
+          const box = (await plot.boundingBox())!;
+          await plot.hover({
+            position: {
+              x: box.width * fraction,
+              y: (box.height * (5000 - kelvins)) / 3000,
+            },
+          });
+        };
+        for (const x of [0.05, 0.95]) {
+          await hover(x, 2404);
+          expect(await tip.isVisible()).toBe(true);
+          expect(await tip.textContent()).toContain(
+            "LED Strip · Light limit\n2404 K (416 mireds)",
+          );
+        }
+        await hover(0.55, 4900);
+        expect(await tip.textContent()).toContain(
+          "Downstairs Bathroom · 100% brightness\n4950 K (202 mireds)\n2026-11-25 21:",
+        );
+        await hover(0.55, 3000);
+        expect(await tip.textContent()).toContain(
+          "Downstairs Bathroom · 10% brightness\n3003 K (333 mireds)",
+        );
+        const reading = async (hours: number, kelvins: number) => {
+          await plot.evaluate(
+            (el, { hours, kelvins }) => {
+              const rect = el.getBoundingClientRect();
+              el.dispatchEvent(
+                new PointerEvent("pointermove", {
+                  clientX: rect.left + (rect.width * hours) / 24,
+                  clientY: rect.top + (rect.height * (5000 - kelvins)) / 3000,
+                }),
+              );
+            },
+            { hours, kelvins },
+          );
+          return tip.textContent();
+        };
+        expect(await reading(7.5, 2813)).toBe(
+          "Downstairs Bathroom · 100% brightness\n2793 K (358 mireds)\n2026-11-25 15:30:00 UTC",
+        );
+        expect(await reading(15, 2982)).toBe(
+          "Downstairs Bathroom · 10% brightness\n2976 K (336 mireds)\n2026-11-25 23:00:00 UTC",
+        );
+        expect(await reading(19, 2554)).toBe(
+          "LED Strip · 10% brightness\n2545 K (393 mireds)\n2026-11-26 03:00:00 UTC",
+        );
+        expect(await reading(19, 2470)).toBe(
+          "Downstairs Bathroom · 10% brightness\n2445 K (409 mireds)\n2026-11-26 03:00:00 UTC",
+        );
+        await hover(0.55, 3900);
+        expect(await tip.isVisible()).toBe(false);
         await page.setViewportSize({ width: 375, height: 800 });
         for (const column of ["Target", "Reported"]) {
           const header = table.getByRole("columnheader", { name: column });
@@ -82,7 +137,7 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
             await cells.evaluateAll((els) =>
               els.map((el) => el.getBoundingClientRect().left),
             ),
-          ).toEqual([left, left]);
+          ).toEqual([left, left, left]);
         }
         await light.locator("summary").click();
         expect(await settings.isVisible()).toBe(true);
@@ -112,12 +167,12 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
         expect(await panel.locator(".latest").getAttribute("style")).toContain(
           "66.66",
         );
-        expect(await panel.locator(".target").getAttribute("style")).toContain(
-          "66.66",
-        );
-        expect(await panel.locator("time").first().textContent()).toContain(
+        const target = panel.locator('.target[title^="Downstairs Bathroom"]');
+        expect(await target.getAttribute("style")).toContain("66.66");
+        expect(await light.locator("time").first().textContent()).toContain(
           "2026-11-26 00:00:00 UTC",
         );
+        await hover(0.95, 2404);
         for (const version of ["transitions", "fallback"]) {
           if (version === "fallback")
             await page.evaluate("document.startViewTransition = undefined");
@@ -130,12 +185,17 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
               ? "Latest 01:00:00 UTC"
               : "Latest 02:00:00 UTC",
           );
-          expect(
-            await panel.locator(".target").getAttribute("style"),
-          ).toContain(version === "transitions" ? "70.83" : "75%");
+          expect(await target.getAttribute("style")).toContain(
+            version === "transitions" ? "70.83" : "75%",
+          );
           expect(await panel.locator("details[open]").count()).toBe(1);
+          await tip.waitFor({ timeout: 3000 });
+          expect(await tip.textContent()).toContain("2026-11-26 06:");
           expect(
-            await panel
+            await plot.evaluate((el) => el.scrollWidth <= el.clientWidth),
+          ).toBe(true);
+          expect(
+            await light
               .getByText("Active schedule", { exact: true })
               .isVisible(),
           ).toBe(true);
