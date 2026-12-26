@@ -27,7 +27,7 @@
     "pixelmatch": "8.0.0",
     "playwright": "1.66.1",
     "pngjs": "7.0.0",
-    "renovate": "45.49.5",
+    "renovate": "45.49.6",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "typescript-eslint": "8.77.0"
   },
