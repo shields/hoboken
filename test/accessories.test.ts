@@ -116,6 +116,25 @@ describe("createLightAccessory", () => {
     expect(service.testCharacteristic(Characteristic.Saturation)).toBe(false);
   });
 
+  test("a calibrated light offers the temperatures its calibration spans", () => {
+    const accessory = createLightAccessory(
+      makeDevice({
+        capabilities: ["on_off", "brightness", "color_temp"],
+        colorTempCalibration: [
+          { sent: 178, kelvins: 6283 },
+          { sent: 500, kelvins: 2725 },
+        ],
+      }),
+      publish,
+      getState,
+    );
+    expect(
+      accessory
+        .getService(Service.Lightbulb)!
+        .getCharacteristic(Characteristic.ColorTemperature).props,
+    ).toMatchObject({ minValue: 160, maxValue: 366 });
+  });
+
   test("onGet On returns cached state", async () => {
     const device = makeDevice({ capabilities: ["on_off"] });
     const accessory = createLightAccessory(device, publish, getState);

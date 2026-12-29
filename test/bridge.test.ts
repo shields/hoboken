@@ -5629,6 +5629,55 @@ describe("Adaptive Lighting", () => {
     });
   }
 
+  test("a calibrated light is sent calibrated values and shows true temperatures", async () => {
+    jest.useFakeTimers();
+    const config = lampConfig();
+    config.devices[0]!.capabilities = ["on_off", "brightness", "color_temp"];
+    config.devices[0]!.colorTempCalibration = [
+      { sent: 200, kelvins: 5000 },
+      { sent: 500, kelvins: 2500 },
+    ];
+    const lamp = await startLamp({ ...config, metrics: { port: 0 } });
+    try {
+      const { report, sent, sentWhileOff, start, characteristic } = lamp;
+      const shown = () => characteristic(Characteristic.ColorTemperature).value;
+      report({ ...ON, color_temp: 350 });
+      expect(shown()).toBe(300);
+
+      characteristic(Characteristic.ColorTemperature).setValue(320);
+      await flush();
+      expect(sent()).toEqual([{ color_temp: 380, transition: 1 }]);
+      report({ ...ON, color_temp: 380 });
+      expect(shown()).toBe(320);
+
+      await start(FLAT);
+      await flush();
+      expect(sent().slice(1)).toEqual([fade(425)]);
+      report({ ...ON, color_temp: 425 });
+      expect(shown()).toBe(350);
+      jest.advanceTimersByTime(60000);
+      await flush();
+      expect(sent()).toHaveLength(2);
+
+      report({ ...OFF, color_temp: 380 });
+      jest.advanceTimersByTime(60000);
+      await flush();
+      expect(sentWhileOff()).toMatchObject([
+        { command: { payload: { colortemp: 425 } } },
+      ]);
+      characteristic(Characteristic.On).setValue(true);
+      await flush();
+      expect(sent().slice(2)).toEqual([{ state: "ON", color_temp: 425 }]);
+
+      const page = await (
+        await fetch(`http://127.0.0.1:${String(lamp.metricsPort)}/`)
+      ).text();
+      expect(page).toContain("Color temperature calibration</dt>");
+    } finally {
+      await lamp.shutdown();
+    }
+  });
+
   describe("a Zigbee2MQTT light that is off", () => {
     const command = (temperature: number) => ({
       command: {

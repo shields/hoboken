@@ -104,6 +104,7 @@ import {
   type HomeKitState,
   type RawState,
   clampColorTemp,
+  homeKitColorTempToZ2m,
   homeKitToWled,
   homeKitToZ2m,
   parseWledMessage,
@@ -168,7 +169,9 @@ export function buildStatusData(
         type: d.type,
         capabilities: [...d.capabilities],
         ...(d.scenes ? { scenes: d.scenes } : {}),
-        ...(d.whiteChannels || d.whiteColorTemp !== undefined
+        ...(d.whiteChannels ||
+        d.whiteColorTemp !== undefined ||
+        d.colorTempCalibration
           ? { light: d }
           : {}),
         ...(adaptiveLighting ? { adaptiveLighting } : {}),
@@ -782,8 +785,7 @@ export async function startBridge(
           (message) => ({ homeKit: z2mWriteToHomeKit(message) }),
           fadeTemperature,
         ),
-      toHomeKit: (raw: RawState, merged: RawState, device: DeviceConfig) =>
-        z2mToHomeKit(raw, merged, device.capabilities),
+      toHomeKit: z2mToHomeKit,
     },
     wled: {
       publish: (device: DeviceConfig) =>
@@ -938,7 +940,9 @@ export async function startBridge(
           false
       )
         return;
-      const message = JSON.stringify(zigbeeOffTemperatureMessage(temperature));
+      const message = JSON.stringify(
+        zigbeeOffTemperatureMessage(homeKitColorTempToZ2m(temperature, device)),
+      );
       rawPublish(z2mSetTopic(device.topic), message);
       offTemperatures.set(device.topic, temperature);
       log.log(

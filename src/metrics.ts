@@ -46,6 +46,7 @@ import {
   wledBrightnessToHomeKit,
   wledRgb,
   wledToHomeKit,
+  type Z2mLight,
   z2mBrightnessToHomeKit,
   z2mFanModeToHomeKit,
   z2mToHomeKit,
@@ -164,7 +165,7 @@ export interface DeviceStatus {
   type: DeviceType;
   capabilities: Capability[];
   scenes?: { name: string; id: number }[];
-  light?: WledLight;
+  light?: WledLight & Z2mLight;
   adaptiveLighting?: AdaptiveLightingStatus;
   state: Record<string, unknown> | null;
   availability?: string;
@@ -523,11 +524,11 @@ function reportedState(
   state: Record<string, unknown>,
   capabilities: Capability[],
   type: DeviceType,
-  light?: WledLight,
+  light?: WledLight & Z2mLight,
 ): HomeKitState {
   switch (type) {
     case "z2m":
-      return z2mToHomeKit(state, state, capabilities);
+      return z2mToHomeKit(state, state, { ...light, capabilities });
     case "wled":
       return wledToHomeKit(state, state, light);
   }
@@ -537,7 +538,7 @@ function computeHomeKitValues(
   state: Record<string, unknown>,
   capabilities: Capability[],
   type: DeviceType,
-  light?: WledLight,
+  light?: WledLight & Z2mLight,
 ): HomeKitRow[] {
   const hk = reportedState(state, capabilities, type, light);
   const rows: HomeKitRow[] = [];
@@ -621,7 +622,7 @@ function renderHomeKitSection(
   capabilities: Capability[],
   vtPrefix: string,
   type: DeviceType,
-  light: WledLight | undefined,
+  light: (WledLight & Z2mLight) | undefined,
   offline: boolean,
 ): string {
   if (offline) {
@@ -944,6 +945,12 @@ function renderAdaptiveLight(
       ? {
           "Fade while on": `${String(ADAPTIVE_TRANSITION_SECONDS)} s`,
           "Brightness settling": `${String(BRIGHTNESS_SETTLE_MS)} ms`,
+          ...(device.light?.colorTempCalibration
+            ? {
+                "Color temperature calibration":
+                  device.light.colorTempCalibration,
+              }
+            : {}),
         }
       : {
           "White channels (K)": device.light?.whiteChannels,
@@ -1030,8 +1037,11 @@ function renderStatusContent(data: StatusData): string {
     } else {
       const rows = Object.entries(device.state)
         .map(([k, v]) => {
+          // A calibrated light's color_temp is not the temperature it gives.
           const display =
-            k === "color_temp" && typeof v === "number"
+            k === "color_temp" &&
+            typeof v === "number" &&
+            !device.light?.colorTempCalibration
               ? temperature(v)
               : formatValue(v);
           const hint = formatHint(k, v, device.capabilities, device);

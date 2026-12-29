@@ -2047,6 +2047,31 @@ describe("status page (GET /)", () => {
     expect(body).toContain("\u{2192} 50%");
   });
 
+  test("a calibrated light's color_temp has no kelvins, and HomeKit's value is the true temperature", async () => {
+    const device = {
+      name: "Strip",
+      topic: "strip",
+      type: "z2m" as const,
+      capabilities: ["on_off" as const, "color_temp" as const],
+      state: { color_mode: "color_temp", color_temp: 350 },
+    };
+    const calibrated = await renderDevice({
+      ...device,
+      light: {
+        colorTempCalibration: [
+          { sent: 200, kelvins: 5000 },
+          { sent: 500, kelvins: 2500 },
+        ],
+      },
+    });
+    expect(calibrated).toContain('data-vt="v-strip-color-temp">350</td>');
+    expect(calibrated).toContain(">3333 K (300 mireds)</td>");
+    const plain = await renderDevice(device);
+    expect(plain).toContain(
+      'data-vt="v-strip-color-temp">2857 K (350 mireds)</td>',
+    );
+  });
+
   test("WLED col annotation shows color swatch", async () => {
     const body = await renderDevice({
       name: "LED Strip",

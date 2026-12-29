@@ -23,6 +23,8 @@ import {
   colorTempToHueSaturation,
   DEFAULT_WHITE_COLOR_TEMP,
   hueSaturationToColorTemp,
+  homeKitColorTempToZ2m,
+  z2mColorTempToHomeKit,
   z2mWriteToHomeKit,
   isSiriWhite,
   isWhite,
@@ -158,6 +160,83 @@ describe("hueSaturationToColorTemp", () => {
     [27, 42],
   ])("H=%d S=%d is a color, not a temperature", (hue, saturation) => {
     expect(hueSaturationToColorTemp(hue, saturation)).toBeUndefined();
+  });
+});
+
+describe("color temperature calibration", () => {
+  const light = {
+    capabilities: ["on_off", "brightness", "color_temp"],
+    colorTempCalibration: [
+      { sent: 178, kelvins: 6283 },
+      { sent: 286, kelvins: 4678 },
+      { sent: 335, kelvins: 4110 },
+      { sent: 388, kelvins: 3571 },
+      { sent: 450, kelvins: 3067 },
+      { sent: 500, kelvins: 2725 },
+    ],
+  };
+
+  test("the range is the whole mireds between the ends", () => {
+    expect(colorTempRange(light)).toEqual([160, 366]);
+  });
+
+  test.each([
+    [6283, 178],
+    [4678, 286],
+    [3571, 388],
+    [2725, 500],
+    [4000, 345],
+    [3500, 396],
+    [3000, 459],
+  ])("%d K is sent as %d mireds", (kelvins, sent) => {
+    expect(homeKitColorTempToZ2m(1e6 / kelvins, light)).toBe(sent);
+  });
+
+  test.each([
+    [286, 214],
+    [388, 280],
+    [396, 286],
+    [178, 160],
+    [500, 366],
+    [0, 160],
+    [65535, 366],
+  ])("a report of %d mireds shows %d", (sent, mireds) => {
+    expect(z2mColorTempToHomeKit(sent, light)).toBe(mireds);
+  });
+
+  test.each([
+    [140, 178],
+    [500, 500],
+  ])("%d mireds, beyond the range, is sent as the end, %d", (mireds, sent) => {
+    expect(homeKitColorTempToZ2m(mireds, light)).toBe(sent);
+  });
+
+  test("a report of what was sent for each temperature shows that temperature", () => {
+    for (let mireds = 160; mireds <= 366; mireds++)
+      expect(
+        z2mColorTempToHomeKit(homeKitColorTempToZ2m(mireds, light), light),
+      ).toBe(mireds);
+  });
+
+  test("a light without one is sent and shows the same value", () => {
+    expect(homeKitColorTempToZ2m(286, {})).toBe(286);
+    expect(z2mColorTempToHomeKit(574, {})).toBe(574);
+  });
+
+  test("a write publishes the calibrated value", () => {
+    expect(homeKitToZ2m({ on: true, color_temp: 286 }, {}, light)).toEqual({
+      state: "ON",
+      color_temp: 396,
+    });
+  });
+
+  test("a report shows the true temperature and its color", () => {
+    const shown = { color_temp: 286, hue: 30, saturation: 46 };
+    const report = { color_mode: "color_temp", color_temp: 396 };
+    expect(z2mToHomeKit(report, report, light)).toEqual(shown);
+    expect(z2mToHomeKit({ color_temp: 396 }, undefined, light)).toEqual({
+      color_temp: 286,
+    });
   });
 });
 
@@ -862,12 +941,16 @@ describe("z2mToHomeKit", () => {
       color_mode: "xy",
       color_temp: 574,
     };
-    expect(z2mToHomeKit(blue, blue, ["on_off", "color_temp"])).toEqual({
+    expect(
+      z2mToHomeKit(blue, blue, { capabilities: ["on_off", "color_temp"] }),
+    ).toEqual({
       hue: 240,
       saturation: 100,
     });
     expect(
-      z2mToHomeKit(blue, blue, ["on_off", "color_temp", "color_hs"]),
+      z2mToHomeKit(blue, blue, {
+        capabilities: ["on_off", "color_temp", "color_hs"],
+      }),
     ).toEqual({ color_temp: 140, hue: 240, saturation: 100 });
   });
 

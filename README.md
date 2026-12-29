@@ -53,7 +53,7 @@ Devices declare capabilities in `config.yaml`:
 | ------------ | ---------------------------------- | ---------------------------------------- | -------------------------- |
 | `on_off`     | `On`                               | boolean, always present                  | boolean                    |
 | `brightness` | `Brightness`                       | Z2M 0–254 ↔ HomeKit 0–100                | WLED 0–255 ↔ HomeKit 0–100 |
-| `color_temp` | `ColorTemperature`                 | mireds, no conversion needed             | white segments only        |
+| `color_temp` | `ColorTemperature`                 | mireds, as sent unless calibrated        | white segments only        |
 | `color_hs`   | `Hue` + `Saturation`               | ranges match; white becomes `color_temp` | HSV ↔ RGB conversion       |
 | `fan`        | `Active` (FanV2)                   | `fan_state` ON/OFF ↔ 1/0                 | not supported              |
 | `fan_speed`  | `RotationSpeed` + `TargetFanState` | `fan_mode` ↔ speed thirds                | not supported              |
@@ -66,6 +66,29 @@ capabilities of its most capable member.
 HomeKit brightness, color, and color temperature writes request a one-second
 fade on Zigbee2MQTT and WLED lights. A plain on/off request uses the light's
 usual power transition.
+
+### Color temperature calibration
+
+Some lights give another temperature than the `color_temp` they are sent. A
+tunable white LED controller, for example, does not know the color of the strips
+on it. `colorTempCalibration` lists what such a Zigbee2MQTT light measures:
+
+```yaml
+- name: "Counter Strips"
+  topic: "zigbee2mqtt/kitchen/counter/strips"
+  capabilities: [on_off, brightness, color_temp]
+  colorTempCalibration:
+    - { sent: 178, kelvins: 6283 }
+    - { sent: 335, kelvins: 4110 }
+    - { sent: 500, kelvins: 2725 }
+```
+
+Each point is a `color_temp` in mireds and the color temperature in kelvins that
+the light gives for it. List two or more from cool to warm: `sent` increasing and
+`kelvins` decreasing. Between points Hoboken interpolates linearly in mireds.
+HomeKit and Adaptive Lighting then work in true temperatures, and the range
+HomeKit offers is the one the points span, which must lie within 140 to 500
+mireds. The light cannot have `color_hs`.
 
 ### White on color lights
 
@@ -278,18 +301,19 @@ on every interface. The error gives the section and the key, such as
 `metrics: unknown field "bnd"; supported fields are port and bind`, but never
 the value.
 
-| Object                     | Keys                                                                                                                            |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| top level                  | `bridge`, `mqtt`, `devices`, `heatedBedding`, `curtains`, `vacuums`, `metrics`                                                  |
-| `bridge`                   | `name`, `mac`, `pincode`, `port`, `bind`                                                                                        |
-| `mqtt`                     | `url`, `username`, `passwordFile`                                                                                               |
-| `metrics`                  | `port`, `bind`                                                                                                                  |
-| each `devices` entry       | `name`, `type`, `topic`, `capabilities`, `whiteColorTemp`, `colorSegments`, `whiteSegments`, `whiteChannels`, `gamma`, `scenes` |
-| `whiteChannels`            | `r`, `g`, `b`, `w`                                                                                                              |
-| each `scenes` entry        | `name`, `id`                                                                                                                    |
-| each `heatedBedding` entry | `name`, `prefix`, `controller`, `zone`, `zones`                                                                                 |
-| each `curtains` entry      | `name`, `prefix`, `controller`                                                                                                  |
-| each `vacuums` entry       | `name`, `device`, `prefix`                                                                                                      |
+| Object                            | Keys                                                                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| top level                         | `bridge`, `mqtt`, `devices`, `heatedBedding`, `curtains`, `vacuums`, `metrics`                                                                          |
+| `bridge`                          | `name`, `mac`, `pincode`, `port`, `bind`                                                                                                                |
+| `mqtt`                            | `url`, `username`, `passwordFile`                                                                                                                       |
+| `metrics`                         | `port`, `bind`                                                                                                                                          |
+| each `devices` entry              | `name`, `type`, `topic`, `capabilities`, `whiteColorTemp`, `colorTempCalibration`, `colorSegments`, `whiteSegments`, `whiteChannels`, `gamma`, `scenes` |
+| each `colorTempCalibration` point | `sent`, `kelvins`                                                                                                                                       |
+| `whiteChannels`                   | `r`, `g`, `b`, `w`                                                                                                                                      |
+| each `scenes` entry               | `name`, `id`                                                                                                                                            |
+| each `heatedBedding` entry        | `name`, `prefix`, `controller`, `zone`, `zones`                                                                                                         |
+| each `curtains` entry             | `name`, `prefix`, `controller`                                                                                                                          |
+| each `vacuums` entry              | `name`, `device`, `prefix`                                                                                                                              |
 
 ### Bind Interface
 

@@ -895,6 +895,161 @@ describe("validateConfig", () => {
     );
   });
 
+  describe("colorTempCalibration", () => {
+    const POINTS = [
+      { sent: 178, kelvins: 6283 },
+      { sent: 500, kelvins: 2725 },
+    ];
+
+    function calibrated(
+      colorTempCalibration: unknown,
+      changes: Record<string, unknown> = {},
+    ) {
+      const data = validConfig();
+      Object.assign(data.devices[0]!, {
+        capabilities: ["on_off", "brightness", "color_temp"],
+        colorTempCalibration,
+        ...changes,
+      });
+      return data;
+    }
+
+    test("is kept, and left out when it is not configured", () => {
+      expect(
+        validateConfig(calibrated(POINTS)).devices[0]!.colorTempCalibration,
+      ).toEqual(POINTS);
+      expect(
+        "colorTempCalibration" in validateConfig(validConfig()).devices[0]!,
+      ).toBe(false);
+    });
+
+    test("accepts points at every limit", () => {
+      for (const points of [
+        [
+          { sent: 1, kelvins: 1e6 / 140 },
+          { sent: 1000, kelvins: 2000 },
+        ],
+        [
+          { sent: 200, kelvins: 5000 },
+          { sent: 201, kelvins: 1e6 / 201 },
+        ],
+      ])
+        expect(
+          validateConfig(calibrated(points)).devices[0]!.colorTempCalibration,
+        ).toEqual(points);
+    });
+
+    test("is only for a z2m light with color_temp and without color_hs", () => {
+      expect(() =>
+        validateConfig(
+          calibrated(POINTS, {
+            type: "wled",
+            capabilities: ["on_off"],
+            scenes: undefined,
+          }),
+        ),
+      ).toThrow(
+        "devices[0]: colorTempCalibration is only supported for z2m devices",
+      );
+      expect(() =>
+        validateConfig(calibrated(POINTS, { capabilities: ["on_off"] })),
+      ).toThrow("devices[0]: colorTempCalibration requires color_temp");
+      expect(() =>
+        validateConfig(
+          calibrated(POINTS, {
+            capabilities: ["on_off", "color_temp", "color_hs"],
+          }),
+        ),
+      ).toThrow(
+        "devices[0]: colorTempCalibration is not supported with color_hs",
+      );
+    });
+
+    test.each([[null], [{}], [5], [[]], [[POINTS[0]]]])(
+      "rejects %j, which is not two points",
+      (value) => {
+        expect(() => validateConfig(calibrated(value))).toThrow(
+          "devices[0].colorTempCalibration must be an array of at least two points",
+        );
+      },
+    );
+
+    test.each([null, 5, "178"])("rejects the point %j", (point) => {
+      expect(() => validateConfig(calibrated([POINTS[0], point]))).toThrow(
+        "devices[0].colorTempCalibration[1] must be an object",
+      );
+    });
+
+    test("rejects an unknown field in a point", () => {
+      expect(() =>
+        validateConfig(calibrated([{ ...POINTS[0], mireds: 159 }, POINTS[1]])),
+      ).toThrow(
+        'devices[0].colorTempCalibration[0]: unknown field "mireds"; supported fields are sent and kelvins',
+      );
+    });
+
+    test.each([0, 1001, 200.5, "200", undefined, NaN])(
+      "rejects sent %p",
+      (sent) => {
+        expect(() =>
+          validateConfig(calibrated([{ sent, kelvins: 6283 }, POINTS[1]])),
+        ).toThrow(
+          "devices[0].colorTempCalibration[0].sent must be an integer from 1 to 1000 mireds",
+        );
+      },
+    );
+
+    test.each([999, 20001, "6283", undefined, NaN])(
+      "rejects kelvins %p",
+      (kelvins) => {
+        expect(() =>
+          validateConfig(calibrated([{ sent: 178, kelvins }, POINTS[1]])),
+        ).toThrow(
+          "devices[0].colorTempCalibration[0].kelvins must be a number from 1000 to 20000",
+        );
+      },
+    );
+
+    test.each([
+      [
+        { sent: 178, kelvins: 6283 },
+        { sent: 178, kelvins: 2725 },
+      ],
+      [
+        { sent: 178, kelvins: 6283 },
+        { sent: 500, kelvins: 6283 },
+      ],
+      [
+        { sent: 500, kelvins: 2725 },
+        { sent: 178, kelvins: 6283 },
+      ],
+    ])("rejects %j, %j, which are out of order", (...points) => {
+      expect(() => validateConfig(calibrated(points))).toThrow(
+        "devices[0].colorTempCalibration must be in increasing order of sent and decreasing order of kelvins",
+      );
+    });
+
+    test.each([
+      [7200, 2725],
+      [6283, 1990],
+      [5000, 4999],
+    ])(
+      "rejects %d to %d K, beyond or too narrow for HomeKit's range",
+      (cool, warm) => {
+        expect(() =>
+          validateConfig(
+            calibrated([
+              { sent: 178, kelvins: cool },
+              { sent: 500, kelvins: warm },
+            ]),
+          ),
+        ).toThrow(
+          "devices[0].colorTempCalibration must span at least one whole mired within 140 to 500 mireds, the range of ColorTemperature",
+        );
+      },
+    );
+  });
+
   describe("WLED white segments", () => {
     const WHITE = {
       colorSegments: [0],
@@ -1468,7 +1623,7 @@ describe("validateConfig", () => {
       ...[0, 1].map((index) => ({
         path: `devices[${String(index)}]`,
         fields:
-          "name, type, topic, capabilities, whiteColorTemp, colorSegments, whiteSegments, whiteChannels, gamma, and scenes",
+          "name, type, topic, capabilities, whiteColorTemp, colorTempCalibration, colorSegments, whiteSegments, whiteChannels, gamma, and scenes",
         required: "topic",
         build: (changes: Record<string, unknown>) => {
           const config = validConfig();

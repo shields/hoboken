@@ -127,7 +127,8 @@ the device, forget it, so a light that goes off again is sent the temperature
 at the next update. A light of unknown power is sent nothing, and so is one
 that Zigbee2MQTT reports offline, and every light when MQTT is disconnected. No
 report confirms that a given bulb, or a group's
-cast, honors the flag. The command carries the temperature as asked, because
+cast, honors the flag. The command carries the temperature as asked, or
+its calibrated value for a light with `colorTempCalibration`, because
 Zigbee2MQTT clamps `color_temp` to a bulb's range but not a raw command, and a
 bulb may clamp or refuse one beyond its range.
 
@@ -154,6 +155,9 @@ one. In `writtenState` a brightness above zero without `on` counts as power on, 
 that the temperature recomputed for the new Brightness is accepted, and a
 brightness of zero as power off, so that none is sent to a light that is going
 off.
+
+A light with `colorTempCalibration` is compared in true temperatures: what it
+reports is converted before the comparison, and what it is sent afterward.
 
 A bulb whose range is narrower than 140 to 500 mireds clamps a temperature to
 its limit, so the cache never shows the one asked for. The bridge keeps, per

@@ -15,7 +15,12 @@
 import { readFileSync } from "node:fs";
 import { parse as parseLegacyURL } from "node:url";
 import { parseDocument } from "yaml";
-import { COLOR_TEMP_MAX, COLOR_TEMP_MIN, colorTempRange } from "./convert.ts";
+import {
+  COLOR_TEMP_MAX,
+  COLOR_TEMP_MIN,
+  type ColorTempPoint,
+  colorTempRange,
+} from "./convert.ts";
 import {
   heatedBeddingIdentity,
   heatedBeddingTopics,
@@ -75,6 +80,7 @@ export interface DeviceConfig {
   topic: string;
   capabilities: Capability[];
   whiteColorTemp?: number;
+  colorTempCalibration?: ColorTempPoint[];
   colorSegments?: number[];
   whiteSegments?: number[];
   whiteChannels?: WhiteChannels;
@@ -150,11 +156,16 @@ const DEVICE_FIELDS: Fields<DeviceConfig> = {
   topic: true,
   capabilities: true,
   whiteColorTemp: true,
+  colorTempCalibration: true,
   colorSegments: true,
   whiteSegments: true,
   whiteChannels: true,
   gamma: true,
   scenes: true,
+};
+const COLOR_TEMP_POINT_FIELDS: Fields<ColorTempPoint> = {
+  sent: true,
+  kelvins: true,
 };
 const WHITE_CHANNEL_FIELDS: Fields<WhiteChannels> = {
   r: true,
@@ -162,6 +173,8 @@ const WHITE_CHANNEL_FIELDS: Fields<WhiteChannels> = {
   b: true,
   w: true,
 };
+const KELVINS_MIN = 1000;
+const KELVINS_MAX = 20000;
 // WLED has at most 32 segments.
 const WLED_SEGMENT_MAX = 31;
 const SCENE_FIELDS: Fields<SceneConfig> = { name: true, id: true };
@@ -758,15 +771,99 @@ function validateDevice(data: unknown, index: number): DeviceConfig {
     );
   }
 
+  const colorTempCalibration = validateColorTempCalibration(
+    d.colorTempCalibration,
+    index,
+    type,
+    capabilities,
+  );
+
   return {
     name: d.name,
     type,
     topic: d.topic,
     capabilities,
     ...(whiteColorTemp === undefined ? {} : { whiteColorTemp }),
+    ...(colorTempCalibration ? { colorTempCalibration } : {}),
     ...white,
     ...(scenes ? { scenes } : {}),
   };
+}
+
+function validateColorTempCalibration(
+  value: unknown,
+  index: number,
+  type: DeviceType,
+  capabilities: readonly Capability[],
+): ColorTempPoint[] | undefined {
+  if (value === undefined) return undefined;
+  const label = `devices[${String(index)}]`;
+  if (type !== "z2m") {
+    throw new Error(
+      `${label}: colorTempCalibration is only supported for z2m devices`,
+    );
+  }
+  if (!capabilities.includes("color_temp")) {
+    throw new Error(`${label}: colorTempCalibration requires color_temp`);
+  }
+  if (capabilities.includes("color_hs")) {
+    throw new Error(
+      `${label}: colorTempCalibration is not supported with color_hs`,
+    );
+  }
+  const field = `${label}.colorTempCalibration`;
+  if (!Array.isArray(value) || value.length < 2) {
+    throw new Error(`${field} must be an array of at least two points`);
+  }
+  const points = value.map((data: unknown, i) => {
+    const point = `${field}[${String(i)}]`;
+    if (typeof data !== "object" || data === null) {
+      throw new Error(`${point} must be an object`);
+    }
+    rejectUnknownFields(point, data, COLOR_TEMP_POINT_FIELDS);
+    const { sent, kelvins } = data as Record<string, unknown>;
+    if (
+      typeof sent !== "number" ||
+      !Number.isInteger(sent) ||
+      sent < 1 ||
+      sent > 1000
+    ) {
+      throw new Error(`${point}.sent must be an integer from 1 to 1000 mireds`);
+    }
+    if (
+      typeof kelvins !== "number" ||
+      !(kelvins >= KELVINS_MIN && kelvins <= KELVINS_MAX)
+    ) {
+      throw new Error(
+        `${point}.kelvins must be a number from ${String(KELVINS_MIN)} to ${String(KELVINS_MAX)}`,
+      );
+    }
+    return { sent, kelvins };
+  });
+  for (const [i, point] of points.entries()) {
+    const before = points[i - 1];
+    if (
+      before &&
+      !(point.sent > before.sent && point.kelvins < before.kelvins)
+    ) {
+      throw new Error(
+        `${field} must be in increasing order of sent and decreasing order of kelvins`,
+      );
+    }
+  }
+  checkColorTempRange(field, colorTempRange({ colorTempCalibration: points }));
+  return points;
+}
+
+function checkColorTempRange(
+  field: string,
+  [cool, warm]: [number, number],
+): void {
+  if (cool < COLOR_TEMP_MIN || warm > COLOR_TEMP_MAX || cool >= warm) {
+    throw new Error(
+      `${field} must span at least one whole mired within ${String(COLOR_TEMP_MIN)} to ${String(COLOR_TEMP_MAX)} mireds, the range of ColorTemperature`,
+    );
+  }
 }
 
 function validateSegments(value: unknown, field: string): number[] {
@@ -844,26 +941,23 @@ function validateWhiteSegments(
   );
   if (
     kelvins.some(
-      (k) =>
-        typeof k !== "number" || !Number.isFinite(k) || k < 1000 || k > 20000,
+      (k) => typeof k !== "number" || !(k >= KELVINS_MIN && k <= KELVINS_MAX),
     ) ||
     new Set(kelvins).size !== 2
   ) {
     throw new Error(
-      `${label}.whiteChannels must give r, g, b, and w each one of two color temperatures from 1000 to 20000 kelvins`,
+      `${label}.whiteChannels must give r, g, b, and w each one of two color temperatures from ${String(KELVINS_MIN)} to ${String(KELVINS_MAX)} kelvins`,
     );
   }
 
-  const [cool, warm] = colorTempRange({
-    colorSegments,
-    whiteSegments,
-    whiteChannels: channels as WhiteChannels,
-  });
-  if (cool < COLOR_TEMP_MIN || warm > COLOR_TEMP_MAX || cool >= warm) {
-    throw new Error(
-      `${label}.whiteChannels must span at least one whole mired within ${String(COLOR_TEMP_MIN)} to ${String(COLOR_TEMP_MAX)} mireds, the range of ColorTemperature`,
-    );
-  }
+  checkColorTempRange(
+    `${label}.whiteChannels`,
+    colorTempRange({
+      colorSegments,
+      whiteSegments,
+      whiteChannels: channels as WhiteChannels,
+    }),
+  );
 
   const { gamma } = d;
   if (

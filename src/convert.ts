@@ -187,6 +187,55 @@ export function clampColorTemp(mireds: number): number {
   return Math.max(COLOR_TEMP_MIN, Math.min(COLOR_TEMP_MAX, mireds));
 }
 
+// What a light measures, in kelvins, when it is sent a `color_temp` in mireds.
+export interface ColorTempPoint {
+  sent: number;
+  kelvins: number;
+}
+
+// The parts of a Zigbee2MQTT light's configuration that conversion depends on.
+// `colorTempCalibration` is in increasing order of `sent`, from cool to warm.
+export interface Z2mLight {
+  whiteColorTemp?: number;
+  capabilities?: readonly string[];
+  colorTempCalibration?: readonly ColorTempPoint[];
+}
+
+// The value at `x` of the line through `points`, whose first coordinates
+// increase. Beyond either end it is the value at that end.
+function interpolate(points: readonly [number, number][], x: number): number {
+  let [ax, ay] = [-Infinity, 0];
+  for (const [bx, by] of points) {
+    if (x <= bx)
+      return ax === -Infinity ? by : ay + ((x - ax) / (bx - ax)) * (by - ay);
+    [ax, ay] = [bx, by];
+  }
+  return ay;
+}
+
+export function homeKitColorTempToZ2m(mireds: number, light: Z2mLight): number {
+  const points = light.colorTempCalibration;
+  return points
+    ? Math.round(
+        interpolate(
+          points.map(({ sent, kelvins }) => [1e6 / kelvins, sent]),
+          mireds,
+        ),
+      )
+    : mireds;
+}
+
+export function z2mColorTempToHomeKit(sent: number, light: Z2mLight): number {
+  const points = light.colorTempCalibration;
+  if (!points) return sent;
+  const [cool, warm] = colorTempRange(light);
+  const mireds = interpolate(
+    points.map((point) => [point.sent, 1e6 / point.kelvins]),
+    sent,
+  );
+  return Math.max(cool, Math.min(warm, Math.round(mireds)));
+}
+
 // RotationSpeed is a percentage, because Siri's low, medium, and high are
 // reported to break on a 0-3 scale. The step must be exactly 100 / 3: HAP-NodeJS
 // caps the range at the last whole step, so 33 or 33.33 would top out below 100.
@@ -292,10 +341,14 @@ export interface HomeKitState {
 // ColorTemperature is the minimum, and otherwise as a temperature.
 function z2mColorToHomeKit(
   state: RawState,
-  capabilities?: readonly string[],
+  light: Z2mLight = {},
 ): HomeKitState {
   const hk: HomeKitState = {};
-  const { color_mode: mode, color_temp: colorTemp } = state;
+  const { color_mode: mode, color_temp: reported } = state;
+  const colorTemp =
+    typeof reported === "number"
+      ? z2mColorTempToHomeKit(reported, light)
+      : reported;
   if (mode === "color_temp" && typeof colorTemp === "number") {
     const color = colorTempToHueSaturation(clampColorTemp(colorTemp));
     hk.color_temp = colorTemp;
@@ -306,7 +359,10 @@ function z2mColorToHomeKit(
   if (typeof mode === "string") {
     // A light without Hue and Saturation has no color to show, and keeps its
     // last temperature.
-    if (mode !== "color_temp" && capabilities?.includes("color_hs") !== false)
+    if (
+      mode !== "color_temp" &&
+      light.capabilities?.includes("color_hs") !== false
+    )
       hk.color_temp = COLOR_TEMP_MIN;
   } else if ("color_temp" in state) {
     hk.color_temp = colorTemp as number;
@@ -338,14 +394,14 @@ export function z2mWriteToHomeKit(
 export function z2mToHomeKit(
   raw: RawState,
   merged = raw,
-  capabilities?: readonly string[],
+  light: Z2mLight = {},
 ): HomeKitState {
   const hk: HomeKitState = {};
   if ("state" in raw) hk.on = raw.state === "ON";
   if ("brightness" in raw)
     hk.brightness = z2mBrightnessToHomeKit(raw.brightness as number);
   if ("color" in raw || "color_temp" in raw || "color_mode" in raw)
-    Object.assign(hk, z2mColorToHomeKit(merged, capabilities));
+    Object.assign(hk, z2mColorToHomeKit(merged, light));
   if ("fan_state" in raw) hk.active = raw.fan_state === "ON" ? 1 : 0;
   if ("fan_mode" in raw) {
     const fanHk = z2mFanModeToHomeKit(raw.fan_mode as string);
@@ -399,9 +455,15 @@ function whiteStrips(light: WledLight): WhiteStrips | undefined {
   };
 }
 
-// The range of ColorTemperature, in whole mireds: what the device's white
-// strips span, or HomeKit's own range.
-export function colorTempRange(light: WledLight): [number, number] {
+// The range of ColorTemperature, in whole mireds: what the device's calibration
+// or its white strips span, or HomeKit's own range.
+export function colorTempRange(light: WledLight & Z2mLight): [number, number] {
+  if (light.colorTempCalibration) {
+    const mireds = light.colorTempCalibration.map(
+      ({ kelvins }) => 1e6 / kelvins,
+    );
+    return [Math.ceil(Math.min(...mireds)), Math.floor(Math.max(...mireds))];
+  }
   const strips = whiteStrips(light);
   return strips ? [strips.cool, strips.warm] : [COLOR_TEMP_MIN, COLOR_TEMP_MAX];
 }
@@ -518,7 +580,7 @@ export function wledWrite(
 export function homeKitToZ2m(
   payload: Record<string, unknown>,
   cachedRaw?: RawState,
-  light: { whiteColorTemp?: number; capabilities?: readonly string[] } = {},
+  light: Z2mLight = {},
 ): Record<string, unknown> {
   const z2m: Record<string, unknown> = {};
 
@@ -534,7 +596,7 @@ export function homeKitToZ2m(
   if ("color_temp" in payload && !colorWithMinimum) {
     // Zigbee2MQTT sends a command for each of color_temp and color, so a
     // write with both publishes only the temperature.
-    z2m.color_temp = payload.color_temp;
+    z2m.color_temp = homeKitColorTempToZ2m(payload.color_temp as number, light);
   } else if ("hue" in payload || "saturation" in payload) {
     const h = payload.hue as number | undefined;
     const s = payload.saturation as number | undefined;
