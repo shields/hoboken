@@ -1616,11 +1616,24 @@ describe("status page (GET /)", () => {
     expect(page).toContain('class="na" data-vt="v-desk-lamp-hk-On">—');
     expect(page).toContain('device-1-state"><strong class="power">Off');
     expect(page).toContain('device-1-reported">—');
-    expect(page).toContain('device-2-state"><strong class="power">Running');
-    expect(page).toContain('device-2-reported">Auto');
+    expect(page).toContain('device-2-state"><strong class="power on">Running');
+    expect(page).toContain('device-2-reported">Auto</td>');
+    expect(page.match(/class="gauge"/g)).toHaveLength(1);
+    expect(page).toContain('<i style="width:50%">');
     expect(page).toContain('device-3-state"><strong class="power">Off');
     expect(page).toContain('device-3-reported">—');
     expect(page).not.toContain('<section class="attention">');
+  });
+
+  test("a brightness target has a marker at zero but needs a report for a bar", async () => {
+    const lamp = makeStatus().devices[0]!;
+    const page = await renderDevice(
+      { ...lamp, state: { brightness: 0 }, requested: { brightness: 0 } },
+      { ...lamp, topic: "other", state: null, requested: { brightness: 85 } },
+    );
+    expect(page).toContain('<i style="width:0%"></i><b style="left:0%">');
+    expect(page).toContain('device-1-reported">—</td>');
+    expect(page).toContain('device-1-target">85%</td>');
   });
 
   test("attention links distinguish duplicate names and escape labels", async () => {
@@ -2026,7 +2039,11 @@ describe("status page (GET /)", () => {
         {
           name: "Bed Side A",
           topic: "tuya/bed/side_a",
-          state: reported(true, 6, true),
+          state: {
+            ...reported(true, 6, true),
+            preheat_remaining_seconds: 600,
+            remaining_seconds: 1800,
+          },
           pending: 2,
         },
       ]);
@@ -2041,6 +2058,11 @@ describe("status page (GET /)", () => {
       );
       expect(body).toContain('<div class="label">Pending callers: 2</div>');
       expect(body).toContain("Preheating</strong><small>Pending</small>");
+      expect(body).toContain('device-1-reported">Level 6/10');
+      expect(body).toContain('<i style="width:60%">');
+      expect(body).toContain("<small>10m of preheat left</small>");
+      expect(body).toContain("<small>30m to auto-off</small>");
+      expect(body).toContain('<i style="width:50%">');
       expect(body).not.toContain('<section class="attention">');
     });
 
@@ -2060,13 +2082,57 @@ describe("status page (GET /)", () => {
         },
       ]);
       expect(body).toContain(
-        'device-1-state"><strong class="power">On</strong></td>',
+        'device-1-state"><strong class="power on">On</strong></td>',
       );
       expect(body).toContain('device-1-reported">Level 10/10');
       expect(body).toContain(
         'device-2-state"><strong class="power">Off</strong></td>',
       );
       expect(body).toContain('device-2-reported">Level 2/10');
+      expect(body.match(/55m to auto-off/g)).toHaveLength(1);
+      expect(body).not.toContain("of preheat left");
+    });
+
+    test("timer readings distinguish zero, missing durations and a full scale", async () => {
+      const body = await renderHeatedBedding([
+        {
+          name: "Bed Side A",
+          topic: "a",
+          state: {
+            ...reported(true, 2, true),
+            preheat_remaining_seconds: 0,
+            remaining_seconds: 0,
+            auto_off_seconds: null,
+          },
+          pending: 0,
+        },
+        {
+          name: "Bed Side B",
+          topic: "b",
+          state: {
+            ...reported(true, 3),
+            preheat_remaining_seconds: 100,
+            remaining_seconds: 3700,
+          },
+          pending: 0,
+        },
+        {
+          name: "Blanket",
+          topic: "c",
+          state: { ...reported(true, 4), remaining_seconds: null },
+          pending: 0,
+        },
+      ]);
+      expect(body.match(/[^<>]+ of preheat left/g)).toEqual([
+        "0s of preheat left",
+      ]);
+      expect(body).toContain("<small>0s to auto-off</small></td>");
+      expect(body).toContain("<small>1h 1m to auto-off</small>");
+      expect(body.match(/to auto-off/g)).toHaveLength(2);
+      expect(body).toContain('<i style="width:100%">');
+      expect(body).toContain(
+        '<td class="key">remaining_seconds</td><td>3700</td>',
+      );
     });
 
     test("a zone without usable state shows No Response in both places", async () => {
@@ -2095,7 +2161,10 @@ describe("status page (GET /)", () => {
             },
             {
               topic: "tuya/bed/side_b",
-              state: reported(false, 8, true),
+              state: {
+                ...reported(false, 8, true),
+                preheat_remaining_seconds: 45,
+              },
               pending: 0,
             },
           ],
@@ -2111,6 +2180,10 @@ describe("status page (GET /)", () => {
       expect(body).toContain('<span class="topic">tuya/bed/side_b</span>');
       expect(body).toContain("Preheating</strong><small>Pending</small>");
       expect(body).toContain('device-1-reported">Level 3/10');
+      const [overview, details] = body.split('id="device-1-details"', 2);
+      expect(overview).not.toContain("to auto-off");
+      expect(details).toContain("55m to auto-off");
+      expect(details).toContain("45s of preheat left");
       expect(body).toContain('<div class="label">Pending callers: 1</div>');
       expect(body).toContain('<div class="label">Pending callers: 0</div>');
       expect(body).not.toContain("No Response");
@@ -2575,7 +2648,7 @@ describe("status page (GET /)", () => {
       await fetch(`http://127.0.0.1:${String(port)}/`)
     ).text();
     expect(body).toContain("@keyframes flash-out");
-    expect(body).toContain("background: #f0f0f0");
+    expect(body).toContain("background: var(--track)");
   });
 
   test("includes prefers-reduced-motion media query", async () => {

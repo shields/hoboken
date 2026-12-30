@@ -143,6 +143,64 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
       });
     }, 30000);
 
+    test("the open page follows the system palette and gauges follow reports and targets", async () => {
+      await withStatusPage(async (page, data, ms) => {
+        const row = page.locator(".readout", {
+          hasText: "Living Room Curtain",
+        });
+        const gauge = row.locator(".gauge");
+        const palette = () =>
+          page.evaluate(() => {
+            const style = (selector: string) =>
+              getComputedStyle(document.querySelector(selector)!);
+            return {
+              panel: style(".devices").backgroundColor,
+              ink: style(".devices").color,
+              track: style(".gauge").backgroundColor,
+              fill: style(".gauge i").backgroundColor,
+              marker: style(".gauge b").backgroundColor,
+              curve: style(".plot .solid.high").stroke,
+            };
+          });
+        const light = await palette();
+        await page.emulateMedia({ colorScheme: "dark" });
+        const dark = await palette();
+        expect(dark.panel).toBe("rgb(22, 34, 45)");
+        expect(dark.ink).toBe("rgb(225, 235, 243)");
+        expect(dark.marker).toBe(dark.ink);
+        expect(dark.fill).not.toBe(dark.track);
+        expect(dark.fill).not.toBe(light.fill);
+        expect(dark.curve).not.toBe(light.curve);
+        for (const [width, current, target] of [
+          [800, 0, 100],
+          [375, 100, 0],
+        ] as const) {
+          await page.setViewportSize({ width, height: 800 });
+          const state = data.curtains![0]!.state!;
+          state.current_position = current;
+          state.target_position = target;
+          ms.notifyStateChange();
+          await row
+            .locator("td:nth-child(3)", {
+              hasText: new RegExp(`^${String(current)}%$`),
+            })
+            .waitFor();
+          const track = (await gauge.boundingBox())!;
+          const fill = await gauge
+            .locator("i")
+            .evaluate((el) => el.getBoundingClientRect().width);
+          const marker = (await gauge.locator("b").boundingBox())!;
+          expect(fill).toBeCloseTo((track.width * current) / 100);
+          expect(marker.x + marker.width / 2).toBeCloseTo(
+            track.x + (track.width * target) / 100,
+          );
+          expect(marker.height).toBeGreaterThan(track.height);
+        }
+        await page.emulateMedia({ colorScheme: "light" });
+        expect(await palette()).toEqual(light);
+      });
+    }, 30000);
+
     test("the schedule fits a phone and its details stay open across live updates", async () => {
       await withStatusPage(async (page, data, ms) => {
         const panel = page.locator(".lighting");

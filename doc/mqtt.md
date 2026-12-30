@@ -128,6 +128,13 @@ offline report. **No state received** means there is no cached report.
 bedding zone or group, or curtain. A partial report can leave power
 **Unknown** even when the device has reported brightness or speed.
 
+**Reported** shows brightness and fan speed on HomeKit's percentage scale.
+A fan in automatic mode shows **Auto**. While a light's power or brightness
+write awaits [confirmation](color-coalescing.md#write-confirmation),
+**Pending** appears beside the reported state and **Target** shows the
+requested value. The mark on the brightness bar shows the requested
+brightness. Each target clears independently on confirmation or timeout.
+
 ## Zigbee2MQTT availability
 
 Zigbee2MQTT publishes `<topic>/availability` for each device and group, retained,

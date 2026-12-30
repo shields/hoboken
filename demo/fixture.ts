@@ -97,6 +97,7 @@ export const fixtureData: StatusData = {
       topic: "bedroom",
       type: "z2m",
       capabilities: ["on_off", "brightness", "color_hs"],
+      requested: { on: true, brightness: 65 },
       state: {
         state: "OFF",
         brightness: 0,
@@ -186,7 +187,7 @@ export const fixtureData: StatusData = {
       topic: "tuya/bed/side_a",
       state: {
         session_id: "demo-session",
-        power: false,
+        power: true,
         heat_level: 4,
         preheat: true,
         auto_off_seconds: 3600,

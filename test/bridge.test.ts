@@ -629,6 +629,67 @@ describe("startBridge", () => {
     }
   });
 
+  test("the status stream shows only outstanding power and brightness requests", async () => {
+    const { bridge, metricsPort, shutdown } = await startBridge(
+      metricsConfig(),
+      VERSION,
+    );
+    const events = new AbortController();
+    jest.useFakeTimers();
+    try {
+      emitConnect();
+      const light = bridge.bridgedAccessories[0]!.getService(
+        Service.Lightbulb,
+      )!;
+      const report = (message: string) =>
+        mockClient.emit(
+          "message",
+          "zigbee2mqtt/living_room",
+          Buffer.from(message),
+        );
+      report('{"state":"OFF","brightness":127}');
+      const next = await openEvents(metricsPort!, events.signal);
+      expect(await next()).toContain('device-0-target">—');
+      process.nextTick(() => {
+        void light.getCharacteristic(Characteristic.On).handleSetRequest(true);
+        void light
+          .getCharacteristic(Characteristic.Brightness)
+          .handleSetRequest(75);
+      });
+      const pending = await next();
+      expect(pending).toContain("Off</strong><small>Pending</small>");
+      expect(pending).toContain('device-0-reported">50%');
+      expect(pending).toContain('<b style="left:75%">');
+      expect(pending).toContain('device-0-target">On · 75%');
+      report('{"state":"ON","brightness":127}');
+      expect(await next()).toContain('device-0-target">75%');
+      report('{"brightness":190}');
+      const settled = await next();
+      expect(settled).toContain('device-0-reported">75%');
+      expect(settled).toContain('device-0-target">—');
+      expect(settled).not.toContain("<small>Pending");
+
+      process.nextTick(() => {
+        void light
+          .getCharacteristic(Characteristic.Brightness)
+          .handleSetRequest(0);
+      });
+      expect(await next()).toContain('device-0-target">0%');
+      jest.advanceTimersByTime(2000);
+      const expired = await next();
+      expect(expired).toContain('device-0-target">—');
+      expect(expired).toContain('device-0-reported">75%');
+      process.nextTick(() => {
+        void light.getCharacteristic(Characteristic.On).handleSetRequest(false);
+      });
+      expect(await next()).toContain('device-0-target">Off</td>');
+    } finally {
+      events.abort();
+      jest.useRealTimers();
+      await shutdown();
+    }
+  });
+
   test("each heated bedding message produces one dashboard SSE event", async () => {
     const { metricsPort, shutdown } = await startBridge(
       {
@@ -6731,6 +6792,7 @@ describe("Adaptive Lighting", () => {
         await request(lamp.characteristic, WHITE);
         const restored = await next();
         expect(restored).toContain("1 of 1 adaptive");
+        expect(restored).toContain('device-0-target">On · 100%');
         expect(restored).toContain("<b>Adaptive</b><small>Restored</small>");
         expect(restored).toContain("<h4>Active schedule</h4>");
         expect(restored).toContain("<h4>Saved hub schedule</h4>");
@@ -6755,7 +6817,9 @@ describe("Adaptive Lighting", () => {
         const next = await openEvents(lamp.metricsPort!, events.signal);
         await next();
         await lamp.start();
-        expect(await next()).toContain(
+        const running = await next();
+        expect(running).not.toContain("<small>Pending</small>");
+        expect(running).toContain(
           '<td class="target-temp">2857 K <small>(350 mireds)</small></td>',
         );
         lamp.report({ brightness: 127, color_temp: 320 });

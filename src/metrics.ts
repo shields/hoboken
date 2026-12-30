@@ -167,6 +167,7 @@ export interface DeviceStatus {
   scenes?: { name: string; id: number }[];
   light?: WledLight & Z2mLight;
   adaptiveLighting?: AdaptiveLightingStatus;
+  requested?: Pick<HomeKitState, "on" | "brightness">;
   state: Record<string, unknown> | null;
   availability?: string;
 }
@@ -838,8 +839,8 @@ function renderSchedule(lights: AdaptiveLight[]): string {
     <div class="plot" data-start="${String(start)}" data-end="${String(end)}">
       <svg viewBox="0 0 1000 ${String(span)}" preserveAspectRatio="none" role="img" aria-label="Adaptive Lighting schedules in kelvins, UTC">
         <linearGradient id="band" gradientUnits="userSpaceOnUse" x2="0" y1="${String(top - 5000)}" y2="${String(span)}"><stop stop-color="#88c8fa"/><stop offset=".55" stop-color="#ffe3a6"/><stop offset="1" stop-color="#f9a467"/></linearGradient>
-        <path d="${ticks.map((k) => `M0 ${String(top - k)}H1000`).join("")}${[250, 500, 750].map((v) => `M${String(v)} 0V${String(span)}`).join("")}" stroke="#dfe5e9" vector-effect="non-scaling-stroke"/>
-        ${bands.join("")}${lines.join("")}
+        <path d="${ticks.map((k) => `M0 ${String(top - k)}H1000`).join("")}${[250, 500, 750].map((v) => `M${String(v)} 0V${String(span)}`).join("")}" stroke="var(--line)" vector-effect="non-scaling-stroke"/>
+        <g class="bands">${bands.join("")}</g>${lines.join("")}
       </svg>
       ${markers ? `<i class="latest" style="left:${String(100 * x(latest))}%"></i>${markers}` : ""}
       <div class="reading" role="tooltip" hidden></div>
@@ -1027,7 +1028,10 @@ interface DeviceRow {
   connection: keyof StatusData["mqtt"]["connections"];
   state: string;
   reported?: string | undefined;
-  target?: string;
+  percent?: number | undefined;
+  targetPercent?: number | undefined;
+  targetPower?: boolean | undefined;
+  timers?: string;
   note?: string;
   issue: string | undefined;
   details: string;
@@ -1044,7 +1048,7 @@ function deviceRow(device: DeviceStatus): DeviceRow {
     scenesHtml = `<div class="label">Scenes</div><ul>${items}</ul>`;
   }
 
-  const { state, capabilities, type, light } = device;
+  const { state, capabilities, type, light, requested } = device;
   const offline = device.availability === "offline";
   const hk = state && reportedState(state, capabilities, type, light);
   const homeKitHtml = renderHomeKitSection(hk, capabilities, vtPrefix, offline);
@@ -1090,13 +1094,11 @@ function deviceRow(device: DeviceStatus): DeviceRow {
     type,
     connection: "shared",
     state: reportedPower(device, hk),
-    note: offline && state ? "Cached" : "",
-    reported:
-      speed && hk?.target_fan_state === 1
-        ? "Auto"
-        : percent === undefined
-          ? undefined
-          : `${String(percent)}%`,
+    note: offline && state ? "Cached" : requested ? "Pending" : "",
+    reported: speed && hk?.target_fan_state === 1 ? "Auto" : undefined,
+    percent,
+    targetPercent: requested?.brightness,
+    targetPower: requested?.on,
     issue: offline
       ? "Offline"
       : state === null
@@ -1109,18 +1111,50 @@ function deviceRow(device: DeviceStatus): DeviceRow {
   };
 }
 
+function gauge(value: number | undefined, target?: number): string {
+  if (value === undefined) return "";
+  const position = (n: number) => `${String(Math.max(0, Math.min(n, 100)))}%`;
+  const marker =
+    target === undefined ? "" : `<b style="left:${position(target)}"></b>`;
+  return `<span class="gauge" aria-hidden="true"><i style="width:${position(value)}"></i>${marker}</span>`;
+}
+
+function beddingTimers({ state }: HeatedBeddingZoneStatus): string {
+  if (!state) return "";
+  const {
+    power,
+    preheat,
+    preheat_remaining_seconds: preheatRemaining,
+    remaining_seconds: remaining,
+    auto_off_seconds: total,
+  } = state;
+  let timers = "";
+  if (preheat && preheatRemaining !== null)
+    timers += `<small>${formatDuration(preheatRemaining * 1000)} of preheat left</small>`;
+  if (power && remaining !== null) {
+    timers += `<small>${formatDuration(remaining * 1000)} to auto-off</small>`;
+    if (total !== null) timers += gauge((100 * remaining) / total);
+  }
+  return timers;
+}
+
 function deviceRows(data: StatusData): DeviceRow[] {
   const devices = data.devices.map(deviceRow);
   for (const entry of data.heatedBedding ?? []) {
-    const zones = "zones" in entry ? entry.zones : [entry];
+    const group = "zones" in entry;
+    const zones = group ? entry.zones : [entry];
     const states = zones.map((zone) => zone.state);
     const summary = states.every((state) => state !== null)
       ? aggregateHeatedBeddingStates(states)
       : null;
-    const badge = "zones" in entry ? "heated bedding group" : "heated bedding";
+    const reports = zones
+      .map(
+        (zone) => renderTucsonState(zone) + (group ? beddingTimers(zone) : ""),
+      )
+      .join("");
     devices.push({
       name: entry.name,
-      type: badge,
+      type: group ? "heated bedding group" : "heated bedding",
       connection: "heatedBedding",
       state:
         summary === null
@@ -1131,9 +1165,11 @@ function deviceRows(data: StatusData): DeviceRow[] {
               ? "On"
               : "Off",
       reported: summary ? `Level ${String(summary.heat_level)}/10` : undefined,
+      percent: summary ? summary.heat_level * 10 : undefined,
+      timers: group ? "" : beddingTimers(entry),
       issue: summary ? undefined : "No Response",
       note: zones.some((zone) => zone.pending > 0) ? "Pending" : "",
-      details: `<div class="label">HomeKit</div>${renderHeatedBeddingHomeKit(summary)}${zones.map(renderTucsonState).join("")}`,
+      details: `<div class="label">HomeKit</div>${renderHeatedBeddingHomeKit(summary)}${reports}`,
     });
   }
 
@@ -1192,10 +1228,8 @@ function deviceRows(data: StatusData): DeviceRow[] {
       state: motion
         ? motion.charAt(0).toUpperCase() + motion.slice(1)
         : "No Response",
-      ...(state && {
-        reported: `${String(state.current_position)}%`,
-        target: `${String(state.target_position)}%`,
-      }),
+      percent: state?.current_position,
+      targetPercent: state?.target_position,
       note: [
         state?.motion === null && "Inferred",
         curtain.pending > 0 && "Pending",
@@ -1215,7 +1249,16 @@ function renderDevices(data: StatusData): string {
     .map((row, index) => ({ ...row, id: `device-${String(index)}` }))
     .toSorted((a, b) => a.name.localeCompare(b.name))
     .map((row) => {
-      const { id, state, issue, reported = "—", target = "—" } = row;
+      const { id, state, issue, percent, targetPercent, targetPower } = row;
+      const reported =
+        row.reported ?? (percent === undefined ? "—" : `${String(percent)}%`);
+      const target =
+        [
+          targetPower === undefined ? "" : targetPower ? "On" : "Off",
+          targetPercent === undefined ? "" : `${String(targetPercent)}%`,
+        ]
+          .filter(Boolean)
+          .join(" · ") || "—";
       const name = escapeHtml(row.name);
       const disconnected = data.mqtt.connections[row.connection] === false;
       if (issue && !disconnected) {
@@ -1226,11 +1269,19 @@ function renderDevices(data: StatusData): string {
       const warning =
         disconnected || issue !== undefined || state === "Unknown";
       const annotation = disconnected && !issue ? "Cached" : row.note;
+      const active = [
+        "On",
+        "Running",
+        "Opening",
+        "Closing",
+        "Preheating",
+        "Cleaning",
+      ].includes(state);
       return `<tbody>
         <tr class="readout">
           <th scope="row"><details id="${id}"><summary aria-controls="${id}-details"><span>${name} <span class="type-badge">${escapeHtml(row.type)}</span></span></summary></details></th>
-          <td data-vt="${id}-state"><strong class="power${warning ? " unknown" : ""}">${state}</strong>${annotation ? `<small>${annotation}</small>` : ""}</td>
-          <td data-vt="${id}-reported">${escapeHtml(reported)}</td>
+          <td data-vt="${id}-state"><strong class="power${warning ? " unknown" : active ? " on" : ""}">${state}</strong>${annotation ? `<small>${annotation}</small>` : ""}</td>
+          <td data-vt="${id}-reported">${escapeHtml(reported)}${gauge(percent, targetPercent)}${row.timers ?? ""}</td>
           <td data-vt="${id}-target">${target}</td>
         </tr>
         <tr class="settings" id="${id}-details"><td colspan="4">${row.details}</td></tr>
@@ -1295,77 +1346,107 @@ function renderStatusPage(data: StatusData): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(data.bridge.name)}</title>
 <style>
-  body { font-family: system-ui, sans-serif; font-variant-numeric: tabular-nums; max-width: 800px; margin: 0 auto; padding: 1rem; background: #f1f4f7; color: #233b54; overflow-wrap: anywhere; }
+  :root {
+    color-scheme: light dark;
+    --page: #eef2f5; --panel: #fff; --subtle: #f2f6f9; --line: #dbe3e9; --track: #d4dfe7;
+    --ink: #182f43; --muted: #4c6275; --blue: #1269a2; --orange: #b75011;
+    --ok: #11623f; --error: #b21d26;
+    --warning: #804600; --warning-bg: #fff6e4; --warning-edge: #dca44e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0c141c; --panel: #16222d; --subtle: #1e2e3c; --line: #334555; --track: #415565;
+      --ink: #e1ebf3; --muted: #adbfce; --blue: #78c7ff; --orange: #ffad74;
+      --ok: #7adeb5; --error: #ff928e;
+      --warning: #ffd58e; --warning-bg: #332a1e; --warning-edge: #aa7b37;
+    }
+    .bands { opacity: 0.28; }
+  }
+  body { font-family: system-ui, sans-serif; font-variant-numeric: tabular-nums; max-width: 800px; margin: 0 auto; padding: 1rem; background: var(--page); color: var(--ink); overflow-wrap: anywhere; }
   header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0.25rem; margin-bottom: 1rem; }
-  h1, h2 { margin: 0; font-size: 1.25rem; }
-  h1 { font-size: 1.7rem; }
-  .version, .status code { color: #526577; font: 0.85rem monospace; }
-  .status, .device, .attention { padding: 1rem; margin-bottom: 1rem; background: #fff; border-radius: 8px; border: 1px solid #dce3ea; }
+  h1, h2 { margin: 0; font-size: 1.2rem; font-weight: 650; letter-spacing: -0.015em; }
+  h1 { font-size: 1.65rem; letter-spacing: -0.03em; }
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  .version, .status code { color: var(--muted); font: 0.85rem monospace; }
+  .status, .device, .attention { padding: 1rem; margin-bottom: 1rem; background: var(--panel); border-radius: 8px; border: 1px solid var(--line); }
   .status { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem 2.5rem; }
   .status h2, .attention h2 { font-size: 0.95rem; }
-  .status .err { color: #b21d26; font-weight: bold; }
+  .status h2, .overview thead { letter-spacing: 0.05em; text-transform: uppercase; }
+  .status .err { color: var(--error); font-weight: bold; }
   .conn-list, .attention ul { list-style: none; margin: 0.35rem 0 0; padding: 0; font-size: 0.875rem; }
-  .conn-list li, .attention li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 0.5rem; padding: 0.13rem 0; }
-  .check { color: #11623f; }
-  .attention { background: #fff8ea; border-color: #f1d8a9; color: #804600; }
+  .conn-list li, .attention li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 0.5rem; padding: 0.22rem 0; }
+  .check { color: var(--ok); font-weight: 550; }
+  .attention { background: var(--warning-bg); border-color: var(--warning-edge); border-left: 4px solid var(--warning-edge); color: var(--warning); }
   .attention a { color: inherit; text-underline-offset: 0.18em; font-weight: 500; }
   .attention a:hover { text-decoration-thickness: 2px; }
   .lighting-head, .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; }
-  .lighting-head span { color: #526577; font-size: 0.875rem; }
+  .lighting-head span { color: var(--muted); font-size: 0.875rem; }
   .lighting-head span, .clock { margin-left: auto; }
-  .schedule-range { font-size: 0.85rem; color: #526577; overflow-wrap: anywhere; }
-  .schedule { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 0.55rem 1rem; margin: 1.5rem 1.2rem 0.75rem 0; font-size: 0.78rem; text-align: right; color: #526577; }
+  .schedule-range { font-size: 0.85rem; color: var(--muted); overflow-wrap: anywhere; }
+  .schedule { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 0.55rem 1rem; margin: 1.5rem 1.2rem 0.75rem 0; font-size: 0.78rem; text-align: right; color: var(--muted); }
   .scale, .times { display: flex; justify-content: space-between; }
   .scale { flex-direction: column; margin: -0.55rem 0; }
   .times { grid-column: 2; margin: 0 -1.4em; }
   .plot { position: relative; height: 9rem; cursor: crosshair; }
   .plot svg { display: block; width: 100%; height: 100%; overflow: visible; }
   .plot polyline { fill: none; stroke: currentColor; stroke-width: 2px; }
-  .latest { position: absolute; top: 0; bottom: 0; border-left: 1px dashed #233b54; }
-  .target { position: absolute; transform: translate(-50%, -50%); width: 0.55rem; height: 0.55rem; border: 2px solid white; border-radius: 50%; background: #233b54; }
-  .legend { margin-bottom: 1rem; font-size: 0.82rem; color: #233b54; }
+  .latest { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--ink); }
+  .target { position: absolute; transform: translate(-50%, -50%); width: 0.55rem; height: 0.55rem; border: 2px solid var(--panel); border-radius: 50%; background: var(--ink); }
+  .legend { margin-bottom: 1rem; font-size: 0.82rem; color: var(--ink); }
   .legend span.high::before, .legend span.low::before, .limit-key i { content: ""; display: inline-block; width: 1.3em; vertical-align: middle; border-top: 3px solid currentColor; margin-right: 0.45em; }
-  .solid.high, .legend span.high::before { color: #2771a7; }
-  .solid.low, .legend span.low::before { color: #bb5615; }
+  .solid.high, .legend span.high::before { color: var(--blue); }
+  .solid.low, .legend span.low::before { color: var(--orange); }
   .limit.high, .limit-key .high { color: #5998c9; }
   .limit.low, .limit-key .low { color: #d67549; }
   .limit { stroke-dasharray: 0.1 4; stroke-linecap: round; }
   .limit-key i { border-top: 2px dotted currentColor; }
-  .reading { position: absolute; z-index: 1; pointer-events: none; box-sizing: border-box; width: max-content; max-width: min(100%, 18rem); padding: 0.45rem 0.65rem; border-radius: 6px; background: #19324b; color: white; text-align: left; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+  .reading { position: absolute; z-index: 1; pointer-events: none; box-sizing: border-box; width: max-content; max-width: min(100%, 18rem); padding: 0.45rem 0.65rem; border-radius: 6px; background: var(--ink); color: var(--panel); text-align: left; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
   .overview { table-layout: fixed; width: 100%; text-align: left; font: inherit; font-size: 0.925rem; margin-top: 0.75rem; }
-  .overview thead { color: #526577; background: #f4f7fa; font-size: 0.8rem; }
+  .overview thead { color: var(--muted); background: var(--subtle); font-size: 0.72rem; }
   .overview th, .overview > tbody > tr > td { padding: 0.65rem 0.4rem; border: 0; white-space: normal; }
-  .devices thead th:first-child { width: 41%; }
-  .devices thead th:nth-child(2) { width: 22%; }
-  .devices thead th:last-child { width: 13%; }
+  .devices thead th:first-child { width: 40%; }
+  .devices thead th:nth-child(2) { width: 20%; }
+  .devices thead th:last-child { width: 15%; }
   .devices thead th:nth-child(n+3), .readout td:nth-child(n+3) { text-align: right; }
+  .readout td:nth-child(n+3) { font-weight: 600; }
+  .readout td:last-child { color: var(--muted); }
+  .devices thead th:last-child::before, .gauge b { content: ""; width: 3px; height: 0.8rem; background: var(--ink); }
+  .devices thead th:last-child::before { display: inline-block; vertical-align: -0.1rem; margin-right: 0.35rem; }
+  .gauge { display: block; position: relative; height: 0.32rem; margin: 0.3rem 0; background: var(--track); pointer-events: none; }
+  .gauge i { display: block; height: 100%; background: var(--blue); }
+  .gauge b { position: absolute; top: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 0 1px var(--panel); }
+  .readout:has(.unknown) .gauge i { background: var(--muted); }
+  .settings .gauge { max-width: 12rem; }
   .lighting thead th:first-child { width: 26%; }
   .lighting thead th:nth-child(2) { width: 5rem; }
   .lighting thead th:nth-child(3), .brightness { text-align: center; }
-  .light, .readout { position: relative; border-top: 1px solid #e4e7ea; }
-  .light:hover, .readout:hover, .readout:has(details[open]) { background: #f4f7fa; }
-  .overview summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; font-size: 0.95rem; scroll-margin-top: 1rem; }
+  .light, .readout { position: relative; border-top: 1px solid var(--line); }
+  .light:hover, .readout:hover, .readout:has(details[open]) { background: var(--subtle); }
+  .overview summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; font-size: 0.95rem; font-weight: 600; scroll-margin-top: 1rem; }
   .overview summary::-webkit-details-marker { display: none; }
-  .overview summary::before { content: ""; flex: none; width: 0.4rem; height: 0.4rem; border: solid #526577; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+  .overview summary::before { content: ""; flex: none; width: 0.4rem; height: 0.4rem; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
   .overview summary::after { content: ""; position: absolute; inset: 0; }
   .overview details[open] summary::before { transform: rotate(45deg); }
   .overview > tbody:not(:has(details[open])) .settings { display: none; }
-  .overview small { display: block; color: #526577; font-size: 0.78rem; margin-top: 0.1rem; }
-  .power { display: inline-flex; gap: 0.35rem; align-items: center; padding: 0.18rem 0.5rem; border-radius: 1rem; font-size: 0.8rem; color: #394f64; background: #edf1f5; }
-  .lighting .power::before { content: ""; width: 0.42rem; height: 0.42rem; border: 1px solid; border-radius: 50%; }
+  .overview small { display: block; color: var(--muted); font-size: 0.78rem; font-weight: 450; margin-top: 0.1rem; }
+  .power { display: inline-flex; gap: 0.35rem; align-items: center; padding: 0.2rem 0.45rem; border-radius: 4px; font-size: 0.82rem; font-weight: 600; color: var(--muted); background: var(--subtle); }
+  .power.on { color: var(--blue); }
+  .power::before { content: ""; flex: none; width: 0.42rem; height: 0.42rem; border: 1px solid; border-radius: 50%; }
   .power.on::before { background: currentColor; }
-  .power.offline, .power.unknown { color: #874500; background: #fff1d9; }
+  .power.offline, .power.unknown { color: var(--warning); background: var(--warning-bg); }
   .power.offline::before, .power.unknown::before { display: none; }
-  .mode b { color: #225e90; }
+  .mode b { color: var(--blue); }
   .lighting dl { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 1fr); font-size: 0.85rem; overflow-wrap: anywhere; }
-  .lighting dt, .lighting dd { padding: 0.22rem 0; margin: 0; border-bottom: 1px solid #eee; }
-  .lighting dt { color: #546474; padding-right: 0.5rem; }
+  .lighting dt, .lighting dd { padding: 0.22rem 0; margin: 0; border-bottom: 1px solid var(--line); }
+  .lighting dt { color: var(--muted); padding-right: 0.5rem; }
   .lighting dd, .lighting pre { font: 0.85rem monospace; white-space: pre-wrap; }
-  .lighting pre { white-space: pre; overflow: auto; padding: 0.5rem; background: #f6f8fa; line-height: 1.5; }
+  .lighting pre { white-space: pre; overflow: auto; padding: 0.5rem; background: var(--subtle); line-height: 1.5; }
   @media (max-width: 680px) {
     body { padding: 0.5rem; }
     .status, .device, .attention { padding: 0.75rem; }
     .status { grid-template-columns: 1fr; }
+    .overview thead { font-size: 0.68rem; letter-spacing: 0.02em; }
+    .devices thead th:last-child::before { margin-right: 0.2rem; }
     .overview, .overview thead, .overview > tbody, .settings, .settings > td { display: block; }
     .devices thead tr, .readout { display: grid; grid-template-columns: 48% 31% 21%; align-items: center; padding: 0.4rem 0; }
     .devices thead th:nth-child(n) { width: auto; }
@@ -1388,22 +1469,22 @@ function renderStatusPage(data: StatusData): string {
     .lighting dl { grid-template-columns: 40% 60%; }
     .times span:nth-child(even) { visibility: hidden; }
   }
-  .topic { font-weight: normal; font-family: monospace; color: #526577; font-size: 0.85em; margin-left: 0.4em; }
-  .type-badge { display: inline-block; font-size: 0.75rem; font-weight: normal; color: #526577; background: #f1f4f7; padding: 0.05em 0.4em; border-radius: 3px; vertical-align: middle; margin-left: 0.3em; }
+  .topic { font-weight: normal; font-family: monospace; color: var(--muted); font-size: 0.85em; margin-left: 0.4em; }
+  .type-badge { display: inline-block; font-size: 0.75rem; font-weight: normal; color: var(--muted); background: var(--subtle); padding: 0.05em 0.4em; border-radius: 3px; vertical-align: middle; margin-left: 0.3em; }
   .label { font-weight: bold; margin-top: 0.5rem; }
-  .key, .hint, .na { color: #526577; }
+  .key, .hint, .na { color: var(--muted); }
   .na { font-style: italic; }
   table { border-collapse: collapse; width: auto; margin-top: 0.25rem; font-family: monospace; font-size: 0.9rem; }
-  td { text-align: left; padding: 0.15rem 0.5rem; border-bottom: 1px solid #eee; white-space: pre-line; }
+  td { text-align: left; padding: 0.15rem 0.5rem; border-bottom: 1px solid var(--line); white-space: pre-line; }
   td:first-child { min-width: 10ch; }
   .hint { margin-left: 0.5em; }
-  .swatch { display: inline-block; width: 1em; height: 1em; border-radius: 2px; vertical-align: middle; border: 1px solid #ccc; margin-left: 0.5em; }
+  .swatch { display: inline-block; width: 1em; height: 1em; border-radius: 2px; vertical-align: middle; border: 1px solid var(--track); margin-left: 0.5em; }
   #disconnected { background: #c22; color: #fff; text-align: center; padding: 0.5rem; border-radius: 8px; margin-bottom: 1rem; font-weight: bold; }
-  #disconnected.reconnected { background: #2a2; }
+  #disconnected.reconnected { background: #11623f; }
   ul { margin: 0.25rem 0; padding-left: 1.5rem; }
   /* root has higher specificity (0,0,1) than * (0,0,0) per View Transitions spec */
   ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
-  @keyframes flash-out { from { background: #f0f0f0; } }
+  @keyframes flash-out { from { background: var(--track); } }
   ::view-transition-old(*) { display: none; }
   ::view-transition-new(*) { animation: flash-out 1s ease-out; }
   @media (prefers-reduced-motion: reduce) {
