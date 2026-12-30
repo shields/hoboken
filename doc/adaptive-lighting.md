@@ -39,7 +39,8 @@ The table lists power, HomeKit brightness and mode separately. **Adaptive**
 means the controller has a running schedule, even if the light is off or
 offline. **Target** and **Reported** show kelvins with mireds in parentheses.
 **Reported** comes from the cached device state and can lag the target,
-especially while a Zigbee2MQTT light is off.
+especially while a Zigbee2MQTT light is off. The column is marked **Cached**
+while the shared MQTT connection is down.
 
 Expand a light for its temperature limits, timing, HomeKit values, held
 brightness, outstanding writes, last request and temperature sent while off.

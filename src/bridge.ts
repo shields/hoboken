@@ -147,7 +147,7 @@ function deniedTopics(
 export function buildStatusData(
   config: Config,
   stateCache: ReadonlyMap<string, RawState>,
-  mqtt: { url: string; connected: boolean },
+  mqtt: StatusData["mqtt"],
   hapConnections: HapConnection[],
   version: string,
   heatedBedding?: HeatedBeddingSource,
@@ -393,16 +393,22 @@ export async function startBridge(
       )
     : undefined;
 
-  function mqttConnected(): boolean {
-    return (
-      (!useSharedClient || mqttClient?.connected === true) &&
-      (heatedBedding?.connected ?? (config.heatedBedding?.length ?? 0) === 0) &&
-      (curtains?.connected ?? (config.curtains?.length ?? 0) === 0)
-    );
+  function mqttConnections(): StatusData["mqtt"]["connections"] {
+    return {
+      ...(mqttClient && { shared: mqttClient.connected }),
+      ...(config.heatedBedding?.length && {
+        heatedBedding: heatedBedding?.connected === true,
+      }),
+      ...(config.curtains?.length && {
+        curtains: curtains?.connected === true,
+      }),
+    };
   }
 
   function updateMetrics(): void {
-    metrics?.mqttConnected.set(mqttConnected() ? 1 : 0);
+    metrics?.mqttConnected.set(
+      Object.values(mqttConnections()).every(Boolean) ? 1 : 0,
+    );
     let unknown = config.devices.filter(
       (device) => !stateCache.has(device.topic) || isOffline(device.topic),
     ).length;
@@ -812,7 +818,7 @@ export async function startBridge(
       buildStatusData(
         config,
         stateCache,
-        { url: displayURL, connected: mqttConnected() },
+        { url: displayURL, connections: mqttConnections() },
         [...hapConnections.values()],
         version,
         heatedBedding?.source,

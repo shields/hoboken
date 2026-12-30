@@ -57,7 +57,10 @@ const schedule: ActiveAdaptiveLightingTransition = {
 };
 
 export const fixtureData: StatusData = {
-  mqtt: { url: "mqtt://zigbee-hub.local:1883", connected: true },
+  mqtt: {
+    url: "mqtt://zigbee-hub.local:1883",
+    connections: { shared: true, heatedBedding: true, curtains: true },
+  },
   hap: {
     connections: [
       { remoteAddress: "192.168.1.42", authenticated: true },

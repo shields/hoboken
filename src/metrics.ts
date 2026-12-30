@@ -182,7 +182,14 @@ export type HeatedBeddingStatus =
   | { name: string; zones: HeatedBeddingZoneStatus[] };
 
 export interface StatusData {
-  mqtt: { url: string; connected: boolean };
+  mqtt: {
+    url: string;
+    connections: {
+      shared?: boolean;
+      heatedBedding?: boolean;
+      curtains?: boolean;
+    };
+  };
   hap: { connections: HapConnection[] };
   bridge: { name: string; version: string };
   devices: DeviceStatus[];
@@ -494,9 +501,9 @@ function renderConnectionsList(connections: HapConnection[]): string {
   const items = connections
     .map((c) => {
       const auth = c.authenticated
-        ? '<span class="check">\u{2713}</span>'
-        : '<span class="na">pairing</span>';
-      return `<li>${escapeHtml(c.remoteAddress)} ${auth}</li>`;
+        ? '<span class="check">✓ authenticated</span>'
+        : "<span>pairing</span>";
+      return `<li><code>${escapeHtml(c.remoteAddress)}</code> ${auth}</li>`;
     })
     .join("");
   return `<ul class="conn-list">${items}</ul>`;
@@ -535,12 +542,9 @@ function reportedState(
 }
 
 function computeHomeKitValues(
-  state: Record<string, unknown>,
+  hk: HomeKitState,
   capabilities: Capability[],
-  type: DeviceType,
-  light?: WledLight & Z2mLight,
 ): HomeKitRow[] {
-  const hk = reportedState(state, capabilities, type, light);
   const rows: HomeKitRow[] = [];
   for (const cap of capabilities) {
     switch (cap) {
@@ -548,7 +552,7 @@ function computeHomeKitValues(
         rows.push({
           capability: "on_off",
           name: "On",
-          value: hk.on === true ? "true" : "false",
+          value: hk.on === undefined ? "—" : String(hk.on),
         });
         break;
       case "brightness": {
@@ -618,11 +622,9 @@ function computeHomeKitValues(
 }
 
 function renderHomeKitSection(
-  state: Record<string, unknown> | null,
+  state: HomeKitState | null,
   capabilities: Capability[],
   vtPrefix: string,
-  type: DeviceType,
-  light: (WledLight & Z2mLight) | undefined,
   offline: boolean,
 ): string {
   if (offline) {
@@ -631,7 +633,7 @@ function renderHomeKitSection(
   if (state === null) {
     return `<div class="label">HomeKit</div>\n<span class="na">No state received</span>`;
   }
-  const rows = computeHomeKitValues(state, capabilities, type, light);
+  const rows = computeHomeKitValues(state, capabilities);
   const rowsHtml = rows
     .map((r) => {
       const vtName = `${vtPrefix}-hk-${r.name}`;
@@ -661,7 +663,11 @@ function renderHeatedBeddingHomeKit(
         .join("")}</tbody></table>`;
 }
 
-function renderHeatedBeddingZone(zone: HeatedBeddingZoneStatus): string {
+function renderTucsonState(zone: {
+  topic: string;
+  state: object | null;
+  pending: number;
+}): string {
   const rows =
     zone.state === null
       ? '<span class="na">No Response</span>'
@@ -883,6 +889,18 @@ function scheduleDetails(
     <pre>   Move (ms)    Hold (ms)    Temperature (mireds)     Adjustment per 1%\n${escapeHtml(rows)}</pre>`;
 }
 
+function reportedPower(
+  device: DeviceStatus,
+  reported: HomeKitState | null,
+): string {
+  if (device.availability === "offline") return "Offline";
+  const fan = device.capabilities.includes("fan");
+  const power = fan ? reported?.active : reported?.on;
+  if (power === undefined) return "Unknown";
+  if (!power) return "Off";
+  return fan ? "Running" : "On";
+}
+
 function renderAdaptiveLight(
   { device, status }: AdaptiveLight,
   index: number,
@@ -911,14 +929,7 @@ function renderAdaptiveLight(
             : undefined,
           true,
         );
-  const power =
-    device.availability === "offline"
-      ? "Offline"
-      : reported?.on === undefined
-        ? "Unknown"
-        : reported.on
-          ? "On"
-          : "Off";
+  const power = reportedPower(device, reported);
   const brightness = homeKit.brightness;
   const white = device.capabilities.includes("color_hs");
   const savedState = saved
@@ -988,90 +999,118 @@ function renderAdaptiveLight(
   </tbody>`;
 }
 
-function renderAdaptiveLighting(devices: DeviceStatus[]): string {
-  const lights = devices.flatMap((device) =>
-    device.adaptiveLighting
-      ? [{ device, status: device.adaptiveLighting }]
-      : [],
-  );
+function renderAdaptiveLighting(data: StatusData): string {
+  const lights = data.devices
+    .flatMap((device) =>
+      device.adaptiveLighting
+        ? [{ device, status: device.adaptiveLighting }]
+        : [],
+    )
+    .toSorted((a, b) => a.device.name.localeCompare(b.device.name));
   if (!lights.length) return "";
   const active = lights.filter(({ status }) => status.active).length;
+  const cached =
+    data.mqtt.connections.shared === false ? "<small>Cached</small>" : "";
   return `<section class="device lighting">
     <div class="lighting-head"><h2>Adaptive Lighting</h2><span>${String(active)} of ${String(lights.length)} adaptive</span></div>
     ${renderSchedule(lights)}
-    <table aria-label="Adaptive Lighting by light">
-      <thead><tr><th scope="col">Light</th><th scope="col">Power</th><th scope="col">Brightness</th><th scope="col">Mode</th><th scope="col">Target</th><th scope="col">Reported</th></tr></thead>
+    <table class="overview" aria-label="Adaptive Lighting by light">
+      <thead><tr><th scope="col">Light</th><th scope="col">Power</th><th scope="col">Brightness</th><th scope="col">Mode</th><th scope="col">Target</th><th scope="col">Reported${cached}</th></tr></thead>
       ${lights.map(renderAdaptiveLight).join("")}
     </table>
   </section>`;
 }
 
-function renderStatusContent(data: StatusData): string {
-  let devicesHtml = "";
-  const sortedDevices = data.devices.toSorted((a, b) =>
-    a.name.localeCompare(b.name),
-  );
-  for (const device of sortedDevices) {
-    const vtPrefix = `v-${device.topic.replaceAll(/[^a-zA-Z0-9]/g, "-")}`;
+interface DeviceRow {
+  name: string;
+  type: string;
+  connection: keyof StatusData["mqtt"]["connections"];
+  state: string;
+  reported?: string | undefined;
+  target?: string;
+  note?: string;
+  issue: string | undefined;
+  details: string;
+}
 
-    let scenesHtml = "";
-    if (device.scenes?.length) {
-      const items = device.scenes
-        .map((s) => `<li>${escapeHtml(s.name)} (id: ${String(s.id)})</li>`)
-        .join("");
-      scenesHtml = `<div class="label">Scenes</div><ul>${items}</ul>`;
-    }
+function deviceRow(device: DeviceStatus): DeviceRow {
+  const vtPrefix = `v-${device.topic.replaceAll(/[^a-zA-Z0-9]/g, "-")}`;
 
-    const homeKitHtml = renderHomeKitSection(
-      device.state,
-      device.capabilities,
-      vtPrefix,
-      device.type,
-      device.light,
-      device.availability === "offline",
-    );
-
-    let mqttStateHtml: string;
-    if (device.state === null) {
-      mqttStateHtml = '<span class="na">No state received</span>';
-    } else {
-      const rows = Object.entries(device.state)
-        .map(([k, v]) => {
-          // A calibrated light's color_temp is not the temperature it gives.
-          const display =
-            k === "color_temp" &&
-            typeof v === "number" &&
-            !device.light?.colorTempCalibration
-              ? temperature(v)
-              : formatValue(v);
-          const hint = formatHint(k, v, device.capabilities, device);
-          const keyHint = hint?.placement === "key" ? hint.html : "";
-          const valueHint = hint?.placement === "value" ? hint.html : "";
-          const vtName = `${vtPrefix}-${k.replaceAll(/[^a-zA-Z0-9]/g, "-")}`;
-          return `<tr><td class="key">${escapeHtml(k)}${keyHint}</td><td data-vt="${vtName}">${escapeHtml(display)}${valueHint}</td></tr>`;
-        })
-        .join("");
-      mqttStateHtml = rows
-        ? `<table><tbody>${rows}</tbody></table>`
-        : '<span class="na">Empty state</span>';
-    }
-
-    const availabilityHtml =
-      device.availability === undefined
-        ? ""
-        : `<div class="label">Availability <span class="topic">${escapeHtml(device.topic)}/availability</span></div>${escapeHtml(device.availability)}`;
-
-    devicesHtml += `
-      <div class="device">
-        <h2>${escapeHtml(device.name)} <span class="type-badge">${escapeHtml(device.type)}</span></h2>
-        ${scenesHtml}
-        ${homeKitHtml}
-        <div class="label">MQTT state <span class="topic">${escapeHtml(device.topic)}</span></div>
-        ${mqttStateHtml}
-        ${availabilityHtml}
-      </div>`;
+  let scenesHtml = "";
+  if (device.scenes?.length) {
+    const items = device.scenes
+      .map((s) => `<li>${escapeHtml(s.name)} (id: ${String(s.id)})</li>`)
+      .join("");
+    scenesHtml = `<div class="label">Scenes</div><ul>${items}</ul>`;
   }
 
+  const { state, capabilities, type, light } = device;
+  const offline = device.availability === "offline";
+  const hk = state && reportedState(state, capabilities, type, light);
+  const homeKitHtml = renderHomeKitSection(hk, capabilities, vtPrefix, offline);
+
+  let mqttStateHtml: string;
+  if (state === null) {
+    mqttStateHtml = '<span class="na">No state received</span>';
+  } else {
+    const rows = Object.entries(state)
+      .map(([k, v]) => {
+        // A calibrated light's color_temp is not the temperature it gives.
+        const display =
+          k === "color_temp" &&
+          typeof v === "number" &&
+          !light?.colorTempCalibration
+            ? temperature(v)
+            : formatValue(v);
+        const hint = formatHint(k, v, capabilities, device);
+        const keyHint = hint?.placement === "key" ? hint.html : "";
+        const valueHint = hint?.placement === "value" ? hint.html : "";
+        const vtName = `${vtPrefix}-${k.replaceAll(/[^a-zA-Z0-9]/g, "-")}`;
+        return `<tr><td class="key">${escapeHtml(k)}${keyHint}</td><td data-vt="${vtName}">${escapeHtml(display)}${valueHint}</td></tr>`;
+      })
+      .join("");
+    mqttStateHtml = rows
+      ? `<table><tbody>${rows}</tbody></table>`
+      : '<span class="na">Empty state</span>';
+  }
+
+  const availabilityHtml =
+    device.availability === undefined
+      ? ""
+      : `<div class="label">Availability <span class="topic">${escapeHtml(device.topic)}/availability</span></div>${escapeHtml(device.availability)}`;
+
+  const speed = capabilities.includes("fan_speed");
+  const percent = speed
+    ? hk?.rotation_speed
+    : capabilities.includes("brightness")
+      ? hk?.brightness
+      : undefined;
+  return {
+    name: device.name,
+    type,
+    connection: "shared",
+    state: reportedPower(device, hk),
+    note: offline && state ? "Cached" : "",
+    reported:
+      speed && hk?.target_fan_state === 1
+        ? "Auto"
+        : percent === undefined
+          ? undefined
+          : `${String(percent)}%`,
+    issue: offline
+      ? "Offline"
+      : state === null
+        ? "No state received"
+        : undefined,
+    details: `${scenesHtml}${homeKitHtml}
+        <div class="label">MQTT state <span class="topic">${escapeHtml(device.topic)}</span></div>
+        ${mqttStateHtml}
+        ${availabilityHtml}`,
+  };
+}
+
+function deviceRows(data: StatusData): DeviceRow[] {
+  const devices = data.devices.map(deviceRow);
   for (const entry of data.heatedBedding ?? []) {
     const zones = "zones" in entry ? entry.zones : [entry];
     const states = zones.map((zone) => zone.state);
@@ -1079,7 +1118,23 @@ function renderStatusContent(data: StatusData): string {
       ? aggregateHeatedBeddingStates(states)
       : null;
     const badge = "zones" in entry ? "heated bedding group" : "heated bedding";
-    devicesHtml += `<div class="device"><h2>${escapeHtml(entry.name)} <span class="type-badge">${badge}</span></h2><div class="label">HomeKit</div>${renderHeatedBeddingHomeKit(summary)}${zones.map((zone) => renderHeatedBeddingZone(zone)).join("")}</div>`;
+    devices.push({
+      name: entry.name,
+      type: badge,
+      connection: "heatedBedding",
+      state:
+        summary === null
+          ? "No Response"
+          : summary.preheat
+            ? "Preheating"
+            : summary.power
+              ? "On"
+              : "Off",
+      reported: summary ? `Level ${String(summary.heat_level)}/10` : undefined,
+      issue: summary ? undefined : "No Response",
+      note: zones.some((zone) => zone.pending > 0) ? "Pending" : "",
+      details: `<div class="label">HomeKit</div>${renderHeatedBeddingHomeKit(summary)}${zones.map(renderTucsonState).join("")}`,
+    });
   }
 
   for (const vacuum of data.vacuums ?? []) {
@@ -1093,49 +1148,141 @@ function renderStatusContent(data: StatusData): string {
       vacuum.on === undefined
         ? '<span class="na">No Response</span>'
         : `<table><tbody><tr><td class="key">On</td><td>${String(vacuum.on)}</td></tr></tbody></table>`;
-    devicesHtml += `<div class="device"><h2>${escapeHtml(vacuum.name)} <span class="type-badge">vacuum</span></h2><div class="label">HomeKit</div>${homeKit}<div class="label">MQTT</div><table><tbody>${rows}</tbody></table></div>`;
+    const offline =
+      vacuum.availability === "offline" ||
+      vacuum.bridgeAvailability === "offline";
+    const issue =
+      vacuum.on === undefined
+        ? offline
+          ? "Offline"
+          : "No Response"
+        : undefined;
+    devices.push({
+      name: vacuum.name,
+      type: "vacuum",
+      connection: "shared",
+      state: issue ?? (vacuum.on ? "Cleaning" : "Not cleaning"),
+      reported: vacuum.state,
+      note: offline && vacuum.state ? "Cached" : "",
+      issue,
+      details: `<div class="label">HomeKit</div>${homeKit}<div class="label">MQTT</div><table><tbody>${rows}</tbody></table>`,
+    });
   }
 
   for (const curtain of data.curtains ?? []) {
+    const { state } = curtain;
+    const motion = state && curtainMotion(state);
     const homeKit =
-      curtain.state === null
+      state === null
         ? '<span class="na">No Response</span>'
         : `<table><tbody>${[
-            ["CurrentPosition", curtain.state.current_position],
-            ["TargetPosition", curtain.state.target_position],
-            ["PositionState", curtainMotion(curtain.state)],
+            ["CurrentPosition", state.current_position],
+            ["TargetPosition", state.target_position],
+            ["PositionState", motion],
           ]
             .map(
               ([key, value]) =>
                 `<tr><td class="key">${String(key)}</td><td>${String(value)}</td></tr>`,
             )
             .join("")}</tbody></table>`;
-    const state =
-      curtain.state === null
-        ? '<span class="na">No Response</span>'
-        : `<table><tbody>${Object.entries(curtain.state)
-            .map(
-              ([key, value]) =>
-                `<tr><td class="key">${escapeHtml(key)}</td><td>${escapeHtml(formatValue(value))}</td></tr>`,
-            )
-            .join("")}</tbody></table>`;
-    devicesHtml += `<div class="device"><h2>${escapeHtml(curtain.name)} <span class="type-badge">curtain</span></h2><div class="label">HomeKit</div>${homeKit}<div class="label">MQTT state <span class="topic">${escapeHtml(curtain.topic)}</span></div>${state}<div class="label">Pending callers: ${String(curtain.pending)}</div></div>`;
+    devices.push({
+      name: curtain.name,
+      type: "curtain",
+      connection: "curtains",
+      state: motion
+        ? motion.charAt(0).toUpperCase() + motion.slice(1)
+        : "No Response",
+      ...(state && {
+        reported: `${String(state.current_position)}%`,
+        target: `${String(state.target_position)}%`,
+      }),
+      note: [
+        state?.motion === null && "Inferred",
+        curtain.pending > 0 && "Pending",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+      issue: state ? undefined : "No Response",
+      details: `<div class="label">HomeKit</div>${homeKit}${renderTucsonState(curtain)}`,
+    });
   }
+  return devices;
+}
 
-  return `<h1>${escapeHtml(data.bridge.name)}</h1>
-<div class="version">Version ${escapeHtml(data.bridge.version)}</div>
+function renderDevices(data: StatusData): string {
+  const issues: string[] = [];
+  const rows = deviceRows(data)
+    .map((row, index) => ({ ...row, id: `device-${String(index)}` }))
+    .toSorted((a, b) => a.name.localeCompare(b.name))
+    .map((row) => {
+      const { id, state, issue, reported = "—", target = "—" } = row;
+      const name = escapeHtml(row.name);
+      const disconnected = data.mqtt.connections[row.connection] === false;
+      if (issue && !disconnected) {
+        issues.push(
+          `<li><a id="link-${id}" href="#${id}">${name}</a><span>${issue}</span></li>`,
+        );
+      }
+      const warning =
+        disconnected || issue !== undefined || state === "Unknown";
+      const annotation = disconnected && !issue ? "Cached" : row.note;
+      return `<tbody>
+        <tr class="readout">
+          <th scope="row"><details id="${id}"><summary aria-controls="${id}-details"><span>${name} <span class="type-badge">${escapeHtml(row.type)}</span></span></summary></details></th>
+          <td data-vt="${id}-state"><strong class="power${warning ? " unknown" : ""}">${state}</strong>${annotation ? `<small>${annotation}</small>` : ""}</td>
+          <td data-vt="${id}-reported">${escapeHtml(reported)}</td>
+          <td data-vt="${id}-target">${target}</td>
+        </tr>
+        <tr class="settings" id="${id}-details"><td colspan="4">${row.details}</td></tr>
+      </tbody>`;
+    })
+    .join("");
+  const count = issues.length;
+  const attention = count
+    ? `<section class="attention">
+    <h2>${String(count)} ${count === 1 ? "device needs" : "devices need"} attention</h2>
+    <ul>${issues.join("")}</ul>
+  </section>`
+    : "";
+  return `${attention}
+  <section class="device devices">
+    <h2>Devices</h2>
+    <table class="overview" aria-label="Devices">
+      <thead><tr><th scope="col">Device</th><th scope="col">State</th><th scope="col">Reported</th><th scope="col">Target</th></tr></thead>
+      ${rows}
+    </table>
+  </section>`;
+}
+
+function renderMQTTConnection(
+  label: string,
+  connected: boolean | undefined,
+): string {
+  if (connected === undefined) return "";
+  return `<li>${label} ${connected ? '<span class="check">✓ connected</span>' : '<span class="err">disconnected</span>'}</li>`;
+}
+
+function renderStatusContent(data: StatusData): string {
+  const { shared, heatedBedding, curtains } = data.mqtt.connections;
+  return `<header><h1>${escapeHtml(data.bridge.name)}</h1>
+<span class="version">Version ${escapeHtml(data.bridge.version)}</span></header>
 <div class="status">
-  <div class="status-section">
-    <div class="status-label">MQTT</div>
-    <div class="conn-list">${escapeHtml(data.mqtt.url)} ${data.mqtt.connected ? '<span class="check">\u{2713}</span>' : '<span class="err">disconnected</span>'}</div>
+  <div>
+    <h2>MQTT</h2>
+    <code>${escapeHtml(data.mqtt.url)}</code>
+    <ul class="conn-list">
+      ${renderMQTTConnection("Shared", shared)}
+      ${renderMQTTConnection("Heated bedding", heatedBedding)}
+      ${renderMQTTConnection("Curtains", curtains)}
+    </ul>
   </div>
-  <div class="status-section">
-    <div class="status-label">HAP</div>
+  <div>
+    <h2>HAP</h2>
     ${renderConnectionsList(data.hap.connections)}
   </div>
 </div>
-${renderAdaptiveLighting(sortedDevices)}
-${devicesHtml}`;
+${renderDevices(data)}
+${renderAdaptiveLighting(data)}`;
 }
 
 function renderStatusPage(data: StatusData): string {
@@ -1148,15 +1295,21 @@ function renderStatusPage(data: StatusData): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(data.bridge.name)}</title>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 800px; margin: 0 auto; padding: 1rem; background: #f5f5f5; color: #333; }
-  h1 { margin-bottom: 0.25rem; }
-  .version { color: #888; font-size: 0.9rem; margin-bottom: 1rem; }
-  .status { display: flex; gap: 2rem; align-items: start; margin-bottom: 1.5rem; padding: 1rem; background: #fff; border-radius: 8px; }
-  .status-label { font-weight: bold; margin-bottom: 0.25rem; }
-  .status .err { color: #c22; font-weight: bold; }
-  .device { background: #fff; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
-  .device h2 { margin-top: 0; margin-bottom: 0.15rem; }
-  .lighting { font-variant-numeric: tabular-nums; }
+  body { font-family: system-ui, sans-serif; font-variant-numeric: tabular-nums; max-width: 800px; margin: 0 auto; padding: 1rem; background: #f1f4f7; color: #233b54; overflow-wrap: anywhere; }
+  header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 0.25rem; margin-bottom: 1rem; }
+  h1, h2 { margin: 0; font-size: 1.25rem; }
+  h1 { font-size: 1.7rem; }
+  .version, .status code { color: #526577; font: 0.85rem monospace; }
+  .status, .device, .attention { padding: 1rem; margin-bottom: 1rem; background: #fff; border-radius: 8px; border: 1px solid #dce3ea; }
+  .status { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem 2.5rem; }
+  .status h2, .attention h2 { font-size: 0.95rem; }
+  .status .err { color: #b21d26; font-weight: bold; }
+  .conn-list, .attention ul { list-style: none; margin: 0.35rem 0 0; padding: 0; font-size: 0.875rem; }
+  .conn-list li, .attention li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 0.5rem; padding: 0.13rem 0; }
+  .check { color: #11623f; }
+  .attention { background: #fff8ea; border-color: #f1d8a9; color: #804600; }
+  .attention a { color: inherit; text-underline-offset: 0.18em; font-weight: 500; }
+  .attention a:hover { text-decoration-thickness: 2px; }
   .lighting-head, .legend { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; align-items: center; }
   .lighting-head span { color: #526577; font-size: 0.875rem; }
   .lighting-head span, .clock { margin-left: auto; }
@@ -1179,24 +1332,27 @@ function renderStatusPage(data: StatusData): string {
   .limit { stroke-dasharray: 0.1 4; stroke-linecap: round; }
   .limit-key i { border-top: 2px dotted currentColor; }
   .reading { position: absolute; z-index: 1; pointer-events: none; box-sizing: border-box; width: max-content; max-width: min(100%, 18rem); padding: 0.45rem 0.65rem; border-radius: 6px; background: #19324b; color: white; text-align: left; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
-  .lighting table { table-layout: fixed; width: 100%; text-align: left; font-family: inherit; color: #233b54; }
-  .lighting thead { color: #526577; background: #f4f7fa; font-size: 0.8rem; }
-  .lighting th, .lighting td { padding: 0.65rem 0.4rem; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .overview { table-layout: fixed; width: 100%; text-align: left; font: inherit; font-size: 0.925rem; margin-top: 0.75rem; }
+  .overview thead { color: #526577; background: #f4f7fa; font-size: 0.8rem; }
+  .overview th, .overview > tbody > tr > td { padding: 0.65rem 0.4rem; border: 0; white-space: normal; }
+  .devices thead th:first-child { width: 41%; }
+  .devices thead th:nth-child(2) { width: 22%; }
+  .devices thead th:last-child { width: 13%; }
+  .devices thead th:nth-child(n+3), .readout td:nth-child(n+3) { text-align: right; }
   .lighting thead th:first-child { width: 26%; }
   .lighting thead th:nth-child(2) { width: 5rem; }
   .lighting thead th:nth-child(3), .brightness { text-align: center; }
-  .light { position: relative; border-top: 1px solid #e4e7ea; }
-  .light:hover { background: #f6f8fa; }
-  .lighting summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; font-size: 0.95rem; }
-  .lighting summary::-webkit-details-marker { display: none; }
-  .lighting summary::before { content: ""; flex: none; width: 0.4rem; height: 0.4rem; border: solid #526577; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
-  .lighting summary::after { content: ""; position: absolute; inset: 0; }
-  .lighting details[open] summary::before { transform: rotate(45deg); }
-  .lighting tbody:not(:has(details[open])) .settings { display: none; }
-  .light small { display: block; color: #526577; font-size: 0.78rem; margin-top: 0.1rem; }
-  .power { display: inline-flex; gap: 0.35rem; align-items: center; padding: 0.18rem 0.5rem; border-radius: 1rem; font-size: 0.8rem; color: #485666; background: #eef1f4; }
-  .power::before { content: ""; width: 0.42rem; height: 0.42rem; border: 1px solid; border-radius: 50%; }
-  .power.on { color: #11623f; background: #dff6e9; }
+  .light, .readout { position: relative; border-top: 1px solid #e4e7ea; }
+  .light:hover, .readout:hover, .readout:has(details[open]) { background: #f4f7fa; }
+  .overview summary { display: flex; align-items: center; gap: 0.7rem; cursor: pointer; font-size: 0.95rem; scroll-margin-top: 1rem; }
+  .overview summary::-webkit-details-marker { display: none; }
+  .overview summary::before { content: ""; flex: none; width: 0.4rem; height: 0.4rem; border: solid #526577; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+  .overview summary::after { content: ""; position: absolute; inset: 0; }
+  .overview details[open] summary::before { transform: rotate(45deg); }
+  .overview > tbody:not(:has(details[open])) .settings { display: none; }
+  .overview small { display: block; color: #526577; font-size: 0.78rem; margin-top: 0.1rem; }
+  .power { display: inline-flex; gap: 0.35rem; align-items: center; padding: 0.18rem 0.5rem; border-radius: 1rem; font-size: 0.8rem; color: #394f64; background: #edf1f5; }
+  .lighting .power::before { content: ""; width: 0.42rem; height: 0.42rem; border: 1px solid; border-radius: 50%; }
   .power.on::before { background: currentColor; }
   .power.offline, .power.unknown { color: #874500; background: #fff1d9; }
   .power.offline::before, .power.unknown::before { display: none; }
@@ -1207,9 +1363,19 @@ function renderStatusPage(data: StatusData): string {
   .lighting dd, .lighting pre { font: 0.85rem monospace; white-space: pre-wrap; }
   .lighting pre { white-space: pre; overflow: auto; padding: 0.5rem; background: #f6f8fa; line-height: 1.5; }
   @media (max-width: 680px) {
-    .lighting table, .lighting thead, .lighting tbody, .settings, .settings td { display: block; }
+    body { padding: 0.5rem; }
+    .status, .device, .attention { padding: 0.75rem; }
+    .status { grid-template-columns: 1fr; }
+    .overview, .overview thead, .overview > tbody, .settings, .settings > td { display: block; }
+    .devices thead tr, .readout { display: grid; grid-template-columns: 48% 31% 21%; align-items: center; padding: 0.4rem 0; }
+    .devices thead th:nth-child(n) { width: auto; }
+    .devices thead th:nth-child(2) { position: absolute; clip-path: inset(50%); }
+    .readout td:nth-child(2) { grid-column: 1; padding-left: 1.2rem; }
+    .readout td:nth-child(3) { grid-column: 2; grid-row: 1 / 3; }
+    .readout td:nth-child(4) { grid-column: 3; grid-row: 1 / 3; }
+    .readout .type-badge { display: block; width: fit-content; margin: 0.2rem 0; }
     .lighting thead tr, .light { display: grid; grid-template-columns: auto 1fr 28% 28%; align-items: center; padding: 0.45rem 0; }
-    .lighting th, .lighting td { padding: 0.15rem 0.2rem; }
+    .overview th, .overview > tbody > tr > td { padding: 0.15rem 0.2rem; }
     .lighting thead th:first-child, .light th, .light .mode { grid-column: 1 / 3; width: auto; }
     .lighting thead th:nth-child(n+2):nth-child(-n+4) { position: absolute; clip-path: inset(50%); }
     .light .target-temp { grid-column: 3; grid-row: 1 / 4; }
@@ -1222,18 +1388,16 @@ function renderStatusPage(data: StatusData): string {
     .lighting dl { grid-template-columns: 40% 60%; }
     .times span:nth-child(even) { visibility: hidden; }
   }
-  .topic { font-weight: normal; font-family: monospace; color: #888; font-size: 0.85em; margin-left: 0.4em; }
-  .type-badge { font-size: 0.55em; font-weight: normal; color: #888; background: #f0f0f0; padding: 0.05em 0.4em; border-radius: 3px; vertical-align: middle; margin-left: 0.3em; }
+  .topic { font-weight: normal; font-family: monospace; color: #526577; font-size: 0.85em; margin-left: 0.4em; }
+  .type-badge { display: inline-block; font-size: 0.75rem; font-weight: normal; color: #526577; background: #f1f4f7; padding: 0.05em 0.4em; border-radius: 3px; vertical-align: middle; margin-left: 0.3em; }
   .label { font-weight: bold; margin-top: 0.5rem; }
-  .key { color: #999; }
-  .na { color: #888; font-style: italic; }
+  .key, .hint, .na { color: #526577; }
+  .na { font-style: italic; }
   table { border-collapse: collapse; width: auto; margin-top: 0.25rem; font-family: monospace; font-size: 0.9rem; }
   td { text-align: left; padding: 0.15rem 0.5rem; border-bottom: 1px solid #eee; white-space: pre-line; }
   td:first-child { min-width: 10ch; }
-  .hint { color: #888; margin-left: 0.5em; }
+  .hint { margin-left: 0.5em; }
   .swatch { display: inline-block; width: 1em; height: 1em; border-radius: 2px; vertical-align: middle; border: 1px solid #ccc; margin-left: 0.5em; }
-  .conn-list { list-style: none; margin: 0; padding: 0; font-family: monospace; font-size: 0.9rem; }
-  .check { color: #2a2; font-weight: bold; font-size: 0.9rem; }
   #disconnected { background: #c22; color: #fff; text-align: center; padding: 0.5rem; border-radius: 8px; margin-bottom: 1rem; font-weight: bold; }
   #disconnected.reconnected { background: #2a2; }
   ul { margin: 0.25rem 0; padding-left: 1.5rem; }
@@ -1336,6 +1500,16 @@ function scheduleUpdates() {
   }
 }
 scheduleUpdates();
+document.getElementById("content").addEventListener("click", e => {
+  const link = e.target.closest(".attention a");
+  if (!link) return;
+  e.preventDefault();
+  const details = document.getElementById(link.hash.slice(1));
+  details.open = true;
+  const summary = details.querySelector("summary");
+  summary.focus();
+  summary.scrollIntoView();
+});
 var src = new EventSource("/events");
 var wasDisconnected = false;
 var hideTimer;
@@ -1360,11 +1534,16 @@ src.onmessage = function(e) {
   var content = document.getElementById("content");
   function replaceContent() {
     var open = Array.from(content.querySelectorAll("details[open]"), el => el.id);
+    const focus = document.activeElement.closest("details, .attention a")?.id;
     content.innerHTML = e.data;
     open.forEach(id => {
       var details = document.getElementById(id);
       if (details) details.open = true;
     });
+    if (focus) {
+      const element = document.getElementById(focus);
+      if (element) (element.querySelector("summary") || element).focus({ preventScroll: true });
+    }
     scheduleUpdates();
   }
   if (!document.startViewTransition) {

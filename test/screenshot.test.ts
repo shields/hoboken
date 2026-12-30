@@ -16,12 +16,16 @@ import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import pixelmatch from "pixelmatch";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import { PNG } from "pngjs";
 import { Registry } from "prom-client";
 import { captureStatusPage } from "../demo/capture.ts";
 import { fixtureData } from "../demo/fixture.ts";
-import { startMetricsServer } from "../src/metrics.ts";
+import {
+  startMetricsServer,
+  type MetricsServer,
+  type StatusData,
+} from "../src/metrics.ts";
 
 const GOLDEN_FILE = "demo/status-page.png";
 
@@ -29,7 +33,9 @@ const GOLDEN_FILE = "demo/status-page.png";
 describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
   "screenshot golden file",
   () => {
-    test("the schedule fits a phone and its details stay open across live updates", async () => {
+    async function withStatusPage(
+      check: (page: Page, data: StatusData, ms: MetricsServer) => Promise<void>,
+    ) {
       const data = structuredClone(fixtureData);
       data.devices[0]!.name = "Downstairs Bathroom";
       const browser = await chromium.launch({ args: ["--no-sandbox"] });
@@ -46,6 +52,99 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
           throw new Error("No metrics port");
         await page.goto(`http://127.0.0.1:${String(addr.port)}/`);
         await page.waitForFunction("src.readyState === EventSource.OPEN");
+        await check(page, data, ms);
+      } finally {
+        await browser.close();
+        await ms.close();
+      }
+    }
+
+    test("attention links, device details and focus survive live updates on a phone", async () => {
+      await withStatusPage(async (page, data, ms) => {
+        const devices = page.getByRole("table", { name: "Devices" });
+        expect(await page.locator("section h2").allTextContents()).toEqual([
+          "2 devices need attention",
+          "Devices",
+          "Adaptive Lighting",
+        ]);
+        const names = await devices.locator("summary").allTextContents();
+        expect(names).toHaveLength(10);
+        expect(names).toEqual(names.toSorted((a, b) => a.localeCompare(b)));
+        expect(await devices.locator("details[open]").count()).toBe(0);
+        const kitchen = devices.locator("summary", {
+          hasText: "Kitchen Pendant",
+        });
+        await page
+          .getByRole("link", { name: "Kitchen Pendant" })
+          .press("Enter");
+        expect(
+          await kitchen.evaluate((el) => el === document.activeElement),
+        ).toBe(true);
+        expect(
+          await devices
+            .getByText("kitchen_pendant", { exact: true })
+            .isVisible(),
+        ).toBe(true);
+        const room = devices.locator("summary", {
+          hasText: "Downstairs Bathroom",
+        });
+        await room.click();
+        expect(await devices.getByText("Movie Mode (id: 1)").isVisible()).toBe(
+          true,
+        );
+        expect(
+          await devices
+            .getByRole("cell", { name: "Brightness", exact: true })
+            .first()
+            .isVisible(),
+        ).toBe(true);
+        const curtain = devices.locator(".readout", {
+          hasText: "Living Room Curtain",
+        });
+        expect(await curtain.locator("td").allTextContents()).toEqual([
+          "OpeningInferred",
+          "40%",
+          "80%",
+        ]);
+        for (const width of [800, 375]) {
+          await page.setViewportSize({ width, height: 800 });
+          expect(
+            await page.evaluate(
+              () => document.documentElement.scrollWidth <= innerWidth,
+            ),
+          ).toBe(true);
+          expect(await devices.locator("details[open]").count()).toBe(2);
+        }
+        for (const brightness of [127, 254]) {
+          if (brightness === 254)
+            await page.evaluate("document.startViewTransition = undefined");
+          data.devices[0]!.state!.brightness = brightness;
+          data.devices[3]!.state = { state: "OFF" };
+          ms.notifyStateChange();
+          const row = devices.locator(".readout", {
+            hasText: "Downstairs Bathroom",
+          });
+          await row.getByText(brightness === 127 ? "50%" : "100%").waitFor();
+          expect(await devices.locator("details[open]").count()).toBe(2);
+          expect(
+            await room.evaluate((el) => el === document.activeElement),
+          ).toBe(true);
+          expect(
+            await page.getByRole("link", { name: "Kitchen Pendant" }).count(),
+          ).toBe(0);
+          expect(
+            await devices
+              .getByText("kitchen_pendant", { exact: true })
+              .isVisible(),
+          ).toBe(true);
+        }
+        await page.keyboard.press("Enter");
+        expect(await devices.locator("details[open]").count()).toBe(1);
+      });
+    }, 30000);
+
+    test("the schedule fits a phone and its details stay open across live updates", async () => {
+      await withStatusPage(async (page, data, ms) => {
         const panel = page.locator(".lighting");
         const table = panel.getByRole("table", {
           name: "Adaptive Lighting by light",
@@ -202,10 +301,7 @@ describe.skipIf(!process.env.PLAYWRIGHT_IN_DOCKER)(
         }
         await light.locator("summary").press("Enter");
         expect(await settings.isVisible()).toBe(false);
-      } finally {
-        await browser.close();
-        await ms.close();
-      }
+      });
     }, 30000);
 
     test("matches demo/status-page.png", async () => {

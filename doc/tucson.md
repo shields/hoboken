@@ -44,6 +44,11 @@ off. An explicit off takes precedence over other fan writes arriving in
 the same 50 ms window. Preheat follows its reported Boolean until the
 controller changes it.
 
+The status page shows the selected level out of ten, including while power
+is off. **Preheating** follows the preheat switch independently of power.
+**Pending** means at least one caller is waiting for a write to complete.
+Expand a group to see each zone's report and pending caller count.
+
 ### Groups
 
 A group's fan is on while any of its zones is on. Its speed is the highest
@@ -124,8 +129,9 @@ HomeKit `HoldPosition` are not exposed.
 
 Target writes complete after Tucson confirms device acceptance, before the
 curtain necessarily finishes moving. Missing positions, stale sessions, or
-unavailable controllers produce "No Response." The status page displays
-reported state and pending callers.
+unavailable controllers produce "No Response." The status page shows current
+and target positions as percentages and labels motion **Inferred** when
+the controller omits it. Expand the row for the raw report and pending callers.
 
 Tucson's `zemismart-bcd300fb` profile supports the Zemismart BCD300FB Wi-Fi
 curtain motor; other Zemismart models are not implied to be compatible. That
