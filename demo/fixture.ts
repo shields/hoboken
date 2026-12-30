@@ -57,7 +57,10 @@ const schedule: ActiveAdaptiveLightingTransition = {
 };
 
 export const fixtureData: StatusData = {
-  mqtt: { url: "mqtt://zigbee-hub.local:1883", connected: true },
+  mqtt: {
+    url: "mqtt://zigbee-hub.local:1883",
+    connections: { shared: true, heatedBedding: true, curtains: true },
+  },
   hap: {
     connections: [
       { remoteAddress: "192.168.1.42", authenticated: true },
@@ -94,6 +97,7 @@ export const fixtureData: StatusData = {
       topic: "bedroom",
       type: "z2m",
       capabilities: ["on_off", "brightness", "color_hs"],
+      requested: { on: true, brightness: 65 },
       state: {
         state: "OFF",
         brightness: 0,
@@ -183,7 +187,7 @@ export const fixtureData: StatusData = {
       topic: "tuya/bed/side_a",
       state: {
         session_id: "demo-session",
-        power: false,
+        power: true,
         heat_level: 4,
         preheat: true,
         auto_off_seconds: 3600,

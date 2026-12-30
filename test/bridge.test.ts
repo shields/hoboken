@@ -461,16 +461,23 @@ describe("startBridge", () => {
       ])
         expect(html).toContain(value);
       message(`${base}/availability`, "offline");
+      const offline = await page("/");
+      expect(offline).toContain("Downstairs</a><span>Offline</span>");
+      expect(offline).toContain("Offline</strong><small>Cached</small>");
       await unavailable(down!.handleGetRequest());
       expect(await up!.handleGetRequest()).toBe(true);
       message(bridgeTopic, "offline");
+      expect(await page("/")).toContain("2 devices need attention");
       expect(up!.statusCode).toBe(HAPStatus.SERVICE_COMMUNICATION_FAILURE);
       await unavailable(up!.handleGetRequest());
       message(bridgeTopic, "online");
       message(`${base}/availability`, "online");
       message(`${base}/state`, "<unknown>");
       await unavailable(down!.handleGetRequest());
-      expect(await page("/")).toContain("&lt;unknown&gt;");
+      const unknown = await page("/");
+      expect(unknown).toContain("Downstairs</a><span>No Response</span>");
+      expect(unknown).toContain('reported">&lt;unknown&gt;</td>');
+      expect(unknown).not.toContain("<unknown>");
       expect(await page("/metrics")).toContain(
         "hoboken_devices_state_unknown 1",
       );
@@ -512,7 +519,7 @@ describe("startBridge", () => {
       buildStatusData(
         config,
         new Map(),
-        { url: "mqtt://localhost", connected: false },
+        { url: "mqtt://localhost", connections: { curtains: false } },
         [],
         "test",
       ).curtains,
@@ -535,6 +542,9 @@ describe("startBridge", () => {
         await fetch(`http://127.0.0.1:${String(metricsPort)}/`)
       ).text();
       expect(unavailable).toContain("No Response");
+      expect(unavailable).toContain('Curtains <span class="err">disconnected');
+      expect(unavailable).not.toContain("<li>Shared ");
+      expect(unavailable).not.toContain("<li>Heated bedding ");
       readyHeatedBedding(client);
       heatedBeddingMessage(client, "tuya/window/availability", "online");
       const state = {
@@ -553,6 +563,12 @@ describe("startBridge", () => {
         .getCharacteristic(Characteristic.TargetPosition)
         .handleSetRequest(90);
       const sent = client.publicationsWithCallback[0]!;
+      const pending = await (
+        await fetch(`http://127.0.0.1:${String(metricsPort)}/`)
+      ).text();
+      expect(pending).toContain(
+        "Opening</strong><small>Inferred · Pending</small>",
+      );
       const command = JSON.parse(sent.message) as { request_id: string };
       sent.complete();
       heatedBeddingMessage(client, topic, { ...state, target_position: 90 });
@@ -566,6 +582,7 @@ describe("startBridge", () => {
         await fetch(`http://127.0.0.1:${String(metricsPort)}/`)
       ).text();
       expect(html).toContain('<span class="type-badge">curtain</span>');
+      expect(html).toContain("Opening</strong><small>Inferred</small>");
       expect(html).toContain("current_position");
       const metrics = await (
         await fetch(`http://127.0.0.1:${String(metricsPort)}/metrics`)
@@ -608,6 +625,67 @@ describe("startBridge", () => {
       expect(await nextEvent()).toContain("OFF");
     } finally {
       controller.abort();
+      await shutdown();
+    }
+  });
+
+  test("the status stream shows only outstanding power and brightness requests", async () => {
+    const { bridge, metricsPort, shutdown } = await startBridge(
+      metricsConfig(),
+      VERSION,
+    );
+    const events = new AbortController();
+    jest.useFakeTimers();
+    try {
+      emitConnect();
+      const light = bridge.bridgedAccessories[0]!.getService(
+        Service.Lightbulb,
+      )!;
+      const report = (message: string) =>
+        mockClient.emit(
+          "message",
+          "zigbee2mqtt/living_room",
+          Buffer.from(message),
+        );
+      report('{"state":"OFF","brightness":127}');
+      const next = await openEvents(metricsPort!, events.signal);
+      expect(await next()).toContain('device-0-target">—');
+      process.nextTick(() => {
+        void light.getCharacteristic(Characteristic.On).handleSetRequest(true);
+        void light
+          .getCharacteristic(Characteristic.Brightness)
+          .handleSetRequest(75);
+      });
+      const pending = await next();
+      expect(pending).toContain("Off</strong><small>Pending</small>");
+      expect(pending).toContain('device-0-reported">50%');
+      expect(pending).toContain('<b style="left:75%">');
+      expect(pending).toContain('device-0-target">On · 75%');
+      report('{"state":"ON","brightness":127}');
+      expect(await next()).toContain('device-0-target">75%');
+      report('{"brightness":190}');
+      const settled = await next();
+      expect(settled).toContain('device-0-reported">75%');
+      expect(settled).toContain('device-0-target">—');
+      expect(settled).not.toContain("<small>Pending");
+
+      process.nextTick(() => {
+        void light
+          .getCharacteristic(Characteristic.Brightness)
+          .handleSetRequest(0);
+      });
+      expect(await next()).toContain('device-0-target">0%');
+      jest.advanceTimersByTime(2000);
+      const expired = await next();
+      expect(expired).toContain('device-0-target">—');
+      expect(expired).toContain('device-0-reported">75%');
+      process.nextTick(() => {
+        void light.getCharacteristic(Characteristic.On).handleSetRequest(false);
+      });
+      expect(await next()).toContain('device-0-target">Off</td>');
+    } finally {
+      events.abort();
+      jest.useRealTimers();
       await shutdown();
     }
   });
@@ -890,7 +968,7 @@ describe("startBridge", () => {
         await fetch(`http://127.0.0.1:${String(metricsPort)}/`)
       ).text();
       expect(html).toContain(
-        '<h2>Bed <span class="type-badge">heated bedding group</span></h2>',
+        '<span>Bed <span class="type-badge">heated bedding group</span></span>',
       );
       const metrics = await (
         await fetch(`http://127.0.0.1:${String(metricsPort)}/metrics`)
@@ -1003,6 +1081,58 @@ describe("startBridge", () => {
       )!;
       expect(light.getCharacteristic(Characteristic.On).value).toBe(true);
       expect(light.getCharacteristic(Characteristic.Brightness).value).toBe(50);
+    } finally {
+      await shutdown();
+    }
+  });
+
+  test("the status page isolates each MQTT outage and recovers as reports arrive", async () => {
+    const count = mockClients.length;
+    const { metricsPort, shutdown } = await startBridge(
+      { ...metricsConfig(), heatedBedding: HEATED_BEDDING, curtains: CURTAINS },
+      VERSION,
+    );
+    const shared = mockClients[count]!;
+    const bedding = mockClients[count + 1]!;
+    const curtains = mockClients[count + 2]!;
+    const page = async (path = "/") =>
+      (await fetch(`http://127.0.0.1:${String(metricsPort)}${path}`)).text();
+    try {
+      shared.connected = true;
+      shared.emit("connect");
+      for (const device of testConfig().devices)
+        shared.emit("message", device.topic, Buffer.from('{"state":"ON"}'));
+      readyHeatedBedding(curtains);
+      const partial = await page();
+      expect(partial).toContain('Shared <span class="check">✓ connected');
+      expect(partial).toContain(
+        'Heated bedding <span class="err">disconnected',
+      );
+      expect(partial).toContain('Curtains <span class="check">✓ connected');
+      expect(partial).toContain("1 device needs attention");
+      expect(partial).toContain("Curtain</a><span>No Response");
+      expect(partial).not.toContain("Cached");
+      expect(await page("/metrics")).toContain("hoboken_mqtt_connected 0");
+      readyHeatedBedding(bedding);
+      heatedBeddingMessage(curtains, "tuya/window/availability", "online");
+      heatedBeddingMessage(curtains, "tuya/window", {
+        session_id: "live",
+        current_position: 20,
+        target_position: 80,
+        motion: "stopped",
+      });
+      const ready = await page();
+      expect(ready).toContain('Heated bedding <span class="check">✓ connected');
+      expect(ready).toContain("Stopped</strong>");
+      expect(ready).not.toContain("Inferred");
+      expect(ready).not.toContain('<section class="attention">');
+      expect(await page("/metrics")).toContain("hoboken_mqtt_connected 1");
+      shared.connected = false;
+      shared.emit("close");
+      const down = await page();
+      expect(down.match(/On<\/strong><small>Cached/g)).toHaveLength(2);
+      expect(down).toContain("Stopped</strong></td>");
+      expect(await page("/metrics")).toContain("hoboken_mqtt_connected 0");
     } finally {
       await shutdown();
     }
@@ -3758,7 +3888,7 @@ describe("startBridge with MQTT credentials", () => {
             buildStatusData(
               config,
               new Map(),
-              { url: config.mqtt.url, connected: true },
+              { url: config.mqtt.url, connections: { shared: true } },
               [],
               "version",
             ),
@@ -4661,7 +4791,7 @@ describe("buildStatusData", () => {
         complete();
       },
     );
-    const mqtt = { url: "mqtt://localhost", connected: true };
+    const mqtt = { url: "mqtt://localhost", connections: { shared: true } };
     const stateCache = new Map();
     const withoutSource = buildStatusData(
       config,
@@ -4741,7 +4871,7 @@ describe("buildStatusData", () => {
         complete();
       },
     );
-    const mqtt = { url: "mqtt://localhost", connected: true };
+    const mqtt = { url: "mqtt://localhost", connections: { shared: true } };
     const withoutSource = buildStatusData(
       config,
       new Map(),
@@ -4806,7 +4936,10 @@ describe("buildStatusData", () => {
       { remoteAddress: "192.168.1.20", authenticated: false },
       { remoteAddress: "192.168.1.30", authenticated: true },
     ];
-    const mqtt = { url: "mqtt://localhost:1883", connected: true };
+    const mqtt = {
+      url: "mqtt://localhost:1883",
+      connections: { shared: true },
+    };
     const result = buildStatusData(
       cfg,
       stateCache,
@@ -4834,7 +4967,10 @@ describe("buildStatusData", () => {
   test("returns null state for uncached devices", () => {
     const cfg = testConfig();
     const stateCache = new Map<string, Record<string, unknown>>();
-    const mqtt = { url: "mqtt://localhost:1883", connected: false };
+    const mqtt = {
+      url: "mqtt://localhost:1883",
+      connections: { shared: false },
+    };
     const result = buildStatusData(cfg, stateCache, mqtt, [], "v1");
 
     expect(result.mqtt).toEqual(mqtt);
@@ -4948,7 +5084,7 @@ describe("Adaptive Lighting", () => {
       const page = await (
         await fetch(`http://127.0.0.1:${String(lamp.metricsPort)}/`)
       ).text();
-      const panel = page.split('<div class="device">', 1)[0]!;
+      const panel = page.split('<section class="device lighting">', 2)[1]!;
       expect(panel).toContain("0 of 1 adaptive");
       expect(panel).toContain(">Lamp</summary>");
       expect(panel).toContain("No schedule");
@@ -4957,7 +5093,7 @@ describe("Adaptive Lighting", () => {
       expect(panel).toContain("No schedule to plot");
       expect(panel).not.toContain("<svg");
       expect(panel).not.toContain('class="target"');
-      expect(page).toContain("<h2>Switch");
+      expect(page).toContain("<span>Switch");
     } finally {
       await lamp.shutdown();
     }
@@ -6656,6 +6792,7 @@ describe("Adaptive Lighting", () => {
         await request(lamp.characteristic, WHITE);
         const restored = await next();
         expect(restored).toContain("1 of 1 adaptive");
+        expect(restored).toContain('device-0-target">On · 100%');
         expect(restored).toContain("<b>Adaptive</b><small>Restored</small>");
         expect(restored).toContain("<h4>Active schedule</h4>");
         expect(restored).toContain("<h4>Saved hub schedule</h4>");
@@ -6680,7 +6817,9 @@ describe("Adaptive Lighting", () => {
         const next = await openEvents(lamp.metricsPort!, events.signal);
         await next();
         await lamp.start();
-        expect(await next()).toContain(
+        const running = await next();
+        expect(running).not.toContain("<small>Pending</small>");
+        expect(running).toContain(
           '<td class="target-temp">2857 K <small>(350 mireds)</small></td>',
         );
         lamp.report({ brightness: 127, color_temp: 320 });
@@ -8331,7 +8470,7 @@ describe("Zigbee2MQTT availability", () => {
         buildStatusData(
           config,
           new Map(),
-          { url: "mqtt://localhost:1883", connected: true },
+          { url: "mqtt://localhost:1883", connections: { shared: true } },
           [],
           VERSION,
           undefined,

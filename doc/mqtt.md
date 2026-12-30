@@ -113,6 +113,28 @@ cannot write without telling the sender, so a missing write permission shows up
 as a Zigbee2MQTT, WLED, or Rockville command that HomeKit reports as done while
 nothing happens.
 
+## Status page
+
+The [status page](../README.md#metrics) lists each configured MQTT connection.
+Zigbee2MQTT, WLED, and Rockville use **Shared**. Heated bedding and curtains
+each have their own connection. A disconnection appears once at the top of the
+page. Devices on that connection stay in the table but drop out of the
+attention summary until the connection returns. **Cached** marks readings
+kept during a disconnection or while a device is offline.
+
+The attention summary links to device details. **Offline** means an explicit
+offline report. **No state received** means there is no cached report.
+**No Response** means the bridge lacks usable state for a vacuum, heated
+bedding zone or group, or curtain. A partial report can leave power
+**Unknown** even when the device has reported brightness or speed.
+
+**Reported** shows brightness and fan speed on HomeKit's percentage scale.
+A fan in automatic mode shows **Auto**. While a light's power or brightness
+write awaits [confirmation](color-coalescing.md#write-confirmation),
+**Pending** appears beside the reported state and **Target** shows the
+requested value. The mark on the brightness bar shows the requested
+brightness. Each target clears independently on confirmation or timeout.
+
 ## Zigbee2MQTT availability
 
 Zigbee2MQTT publishes `<topic>/availability` for each device and group, retained,

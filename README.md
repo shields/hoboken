@@ -421,10 +421,14 @@ Default Node.js process metrics (CPU, memory, event loop lag) are also included.
 `k8s/deployment.yaml` has Prometheus scrape annotations to uncomment.
 
 When metrics are enabled, `GET /` shows the bridge version, MQTT and HAP
-connections, and each device's topic, capabilities, scenes, and state. The
+connections, and a table of all devices. Bars show reported levels and
+vertical marks show targets. Follow a link in the attention
+summary or expand a row to compare HomeKit values with raw MQTT reports,
+topics, capabilities, and scenes. The
 [Adaptive Lighting panel](doc/adaptive-lighting.md#status-page) plots the
 lights' schedules and targets on one UTC timeline.
-The page updates over SSE. To preview it with sample data, run `make demo`.
+The page follows the system light or dark setting and keeps expanded rows
+open across SSE updates. To preview it with sample data, run `make demo`.
 
 ## Deployment
 
